@@ -410,7 +410,7 @@ public class MainClass
         });
         var registration = new AgentServiceRegistration
         {
-            ID = cfg.HubId,
+            ID = $"{cfg.HubId}_{cfg.ServiceName}",
             Name = cfg.ServiceName,
             Address = cfg.Ip,
             Port = cfg.Port,
@@ -476,7 +476,6 @@ public class MainClass
         try
         {
             core.Metrics.Init(cfg.Monitoring);
-            ServiceHealth.OnLoop();
             ServiceHealth.OnLoop();
             Tracing.Init(cfg.Monitoring);
 

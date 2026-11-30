@@ -469,7 +469,6 @@ class MainClass
             
             core.Metrics.Init(cfg.Monitoring);
             ServiceHealth.OnLoop();
-            ServiceHealth.OnLoop();
             Tracing.Init(cfg.Monitoring);
 
             _redis = new RedisHandle(cfg.RedisUrl, cfg.RedisPwd);
