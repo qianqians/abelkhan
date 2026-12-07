@@ -1,0 +1,885 @@
+{
+  "version": 6,
+  "todos": [],
+  "groups": [
+    {
+      "id": "g_21603371a68c",
+      "title": "顶号与迁移",
+      "todos": [
+        {
+          "id": "t_8d61f2130f31",
+          "title": "P0：修 EnterService 消费断链 + 实体队列播种",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-24T02:12:24.070Z",
+          "updatedAt": "2026-11-24T02:57:51.847Z",
+          "note": "_gateWaitQueue 播种服务名与新建实体；gate accept 推送统一到 entity_ 前缀",
+          "summary": "gate 的 accept 登录推送统一到 `entity_{serviceName}_server_mq`（与重连回退同 key）；hub `StartRedisMsg` 启动时把所有已注册服务名播种进 `_gateWaitQueue`，新建实体也入轮转（`EnqueueMqRotation` 去重）。此前该队列从未播种，`OnRequestService` 在生产路径上永不触发。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 错误；ProtocolSmoke 登录/顶号用例经真实 OnLoginAsync 路径通过",
+          "commitSubject": "P0 修复 EnterService 消费断链并播种实体队列",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/consts/Consts.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/gate/MainClass.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/BaseEntity.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/GateMsgHandle.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/MainClass.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Player.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Service.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Session/BufferedClientMsg.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Session/MigrationModels.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Session/SessionCoordinator.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Session/SessionRegistry.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/proto/HubHub.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/ProtocolSmoke/Harness.cs"
+            },
+            {
+              "kind": "change",
+              "path": "log.txt"
+            },
+            {
+              "kind": "change",
+              "path": "proto/hub_hub.proto"
+            }
+          ]
+        },
+        {
+          "id": "t_31afc2be78b5",
+          "title": "session 归属记录（Redis + Lua CAS）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-24T02:12:24.070Z",
+          "updatedAt": "2026-11-24T02:57:51.329Z",
+          "note": "session:{userId} = hub|gate|conn|entity|seq；claim/refresh/release",
+          "summary": "`SessionRegistry`：`session:{userId}` 单条 Lua 原子 claim（seq+1 返回旧值）+ seq 比对的 refresh/release。`SessionCoordinator`（从 MainClass 抽出以便双节点测试）：顶号（复用/创建 + 占位 + 同 hub 直踢 / 跨 hub HubSessionReplaced + 保存后摘除）、迁移六阶段（切割缓冲 + fence / Save / 重建 + replay / 转尾 + 墓碑 / 静默后 re-point / 收尾）、hub 级命令分发、墓碑转发。MainClass 只做委托。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 错误",
+          "commitSubject": "新增 session 归属记录与顶号/迁移编排"
+        },
+        {
+          "id": "t_98aa8ad21438",
+          "title": "顶号：踢旧连接 + 复用/创建 player + 旧实体保存后摘除",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-24T02:12:24.070Z",
+          "updatedAt": "2026-11-24T02:58:11.331Z",
+          "note": "HubSessionReplaced 跨 hub；HubKickOffClient 定向旧 connId",
+          "summary": "同 hub 顶号复用同一服务端对象（`PeekUserId` 创建前复用 + 创建后去重兜底），旧连接收 `KickOff` 不自动重连；跨 hub 顶号经 `HubSessionReplaced`（带 entityId 供 HubGlobalEvent 路由）让旧 hub 踢连接 + Save + 摘除。会话记录 seq 递增且指向新连接。",
+          "verification": "ProtocolSmoke 顶号 12 项断言全通过（含跨 hub 踢旧、旧实体摘除、seq=2）",
+          "commitSubject": "顶号：踢旧连接 + 复用实体 + 旧实体保存后摘除"
+        },
+        {
+          "id": "t_58c7b110e6cc",
+          "title": "迁移：切割/落地/重建/转尾/接管/收尾 六阶段",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-24T02:12:24.070Z",
+          "updatedAt": "2026-11-24T02:58:11.337Z",
+          "note": "buffer+fence+墓碑转发+gate re-point 最后",
+          "summary": "`MigrateAsync(userId, targetHubId, options)`：切割（buffer + actor fence）→ Save 落地 → 新 hub `LoadOfflinePlayerAsync` 重建 + `AttachMigratedPlayerAsync`（重挂协议 + 子系统上线同步，漏了会 method not exist）+ replay buffer → CAS 抢 session → 转尾批 + 墓碑 → 墓碑静默后 re-point gate（`CreateRemotePlayer` 触发 gate 重注册 entity 网络）→ 收尾。失败回滚：停缓冲 + buffer 本地按序 replay。迁移窗口内请求经墓碑转发不丢。",
+          "verification": "ProtocolSmoke 迁移 13 项断言全通过（状态一致 Score=42、entityId 不变、墓碑转发有回包、gate 归属切到 hub-1、same_hub/not_found 拒绝）",
+          "commitSubject": "迁移六阶段：切割/落地/重建/转尾/接管/收尾"
+        },
+        {
+          "id": "t_e227edc6ebfc",
+          "title": "ProtocolSmoke 扩展：登录消费/顶号/迁移",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-24T02:12:24.070Z",
+          "updatedAt": "2026-11-24T02:58:32.914Z",
+          "note": "同 hub 顶号、跨 hub 顶号、迁移状态一致与接管",
+          "summary": "harness 重写为多 hub 节点：每个节点独立的 clients/entities/service/coordinator/globalEvent，共享 Redis 与同一个假 gate 路由（MiniGate 按 entityId 记录归属节点，等价于 gate 的 RegisterNetwork 切换）；每节点跑 `hub_hub_{hubId}_mq` 消费循环。新增顶号 12 项 + 迁移 13 项断言；`Player.Save` 改 virtual 以便测试用内存快照代替 Mongo。",
+          "verification": "ProtocolSmoke → 通过 189 项，失败 0 项",
+          "commitSubject": "ProtocolSmoke 支持双 hub 节点并覆盖顶号/迁移"
+        },
+        {
+          "id": "t_91a38235e792",
+          "title": "文档与全量回归",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-24T02:12:24.070Z",
+          "updatedAt": "2026-11-24T03:00:39.674Z",
+          "note": "docs/session-migration.md",
+          "summary": "新增 `docs/session-migration.md`：P0 断链说明、session 记录语义、顶号流程与三个易错点（旧 connId 定向踢、HubSessionReplaced 必须带 entityId、Rebind 的 AddOrUpdate 必须替换 Client）、迁移六阶段与保序/不丢论证、重建必须重挂协议、消息/键/钩子清单、测试覆盖与边界。README 增加条目。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 错误；ProtocolSmoke 189 项 / InventorySmoke 62 / Quest 44 / Guild 68 / Chat 26 / Friend 39 / Leaderboard 16 / Shop 57 全通过；Stride 解决方案 0 错误",
+          "commitSubject": "补顶号与迁移文档"
+        }
+      ]
+    },
+    {
+      "id": "g_2b65e23812c5",
+      "title": "实现任务系统（事件驱动 + 三条件 + 任务链）",
+      "todos": [
+        {
+          "id": "t_b9566a954a14",
+          "title": "新建 quest 工程（条件模型与存储层）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:33:52.909Z",
+          "updatedAt": "2026-11-04T11:34:26.448Z",
+          "note": "namespace quest：Models/Catalog/Settings/Keys/Store",
+          "summary": "新建 `abelkhan/quest`：\n\n- `QuestModels`：`QuestCondition`（type/key/mode/target，三种 Mode 解决「绝对值 vs 累加」）、`QuestState`、`QuestProgressView`、`QuestCompletion`、`QuestCodes`。\n- `QuestCatalog` + `QuestDefinition`：触发/进度/完成三组条件 + `RequireQuests` + `NextQuestIds`，并自动算出 `Roots`（未被任何任务当作后继的任务），供全局触发扫描只扫根任务。\n- `QuestSettings`：KeyPrefix / MaxActiveQuests / MaxDoneQuests / AutoCompleteWhenReady。\n- `QuestStore`：事件状态（Lua 按 Count/Max/Flag 更新）、接取（初始进度 0 + 上限/已接/已完成校验）、进度推进、完成任务（移出进行中 + 记时间 + 清进度行）、玩家数据重置。",
+          "verification": "dotnet build abelkhan/quest → 0 警告 0 错误",
+          "commitSubject": "新增 quest 工程（条件模型与存储层）",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "94459ae5f7906181e60b25a540a7069fa4a6cb6a",
+              "label": "新建 quest 工程（条件模型与存储层）"
+            }
+          ]
+        },
+        {
+          "id": "t_ee183be0bc87",
+          "title": "新增 proto 与 Consts 常量",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:33:52.909Z",
+          "updatedAt": "2026-11-04T11:34:41.447Z",
+          "note": "client.proto 3 请求 + 1 通知；Consts",
+          "summary": "client.proto 新增 `ClientQuestProgress` / `ClientQuestInfo` / `ClientQuestListResult` / `ClientQuestAcceptResult` / `ClientQuestCompleteResult` + `ClientQuestUpdatedNotify`，含 3 个请求（列表 / 接取 / 完成）；Consts 补 3 个方法名与 1 个通知；proto 重新生成。",
+          "verification": "dotnet build abelkhan/proto → 0 警告 0 错误；dotnet build abelkhan/consts → 0 警告 0 错误",
+          "commitSubject": "新增任务协议与常量",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "63d2bb3b91f90856273ed7fe19e6c0287ad941e4",
+              "label": "新增 proto 与 Consts 常量"
+            }
+          ]
+        },
+        {
+          "id": "t_6c04d9be881e",
+          "title": "hub 侧接入任务系统",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:33:52.909Z",
+          "updatedAt": "2026-11-04T11:36:15.682Z",
+          "note": "QuestService（事件匹配/触发判定/完成与链式激活）、PlayerQuest、Service/MainClass",
+          "summary": "hub 侧接入：\n\n- `QuestService`：`ReportEventAsync`（更新事件状态 → 匹配进行中任务的进度条件并按 Mode 推进 → 可选自动完成 → 触发判定）；`EvaluateTriggersAsync` 只扫「根任务」（未被任何任务当作后继的），避免同一条链被激活两次；`AcceptAsync`/`CompleteAsync` 走客户端；`CompleteCoreAsync` 完成任务 → 回调发奖 → 按 `NextQuestIds` 顺序挑第一个满足条件的后继（挑一）→ 再跑根任务判定；`GatesSatisfiedAsync` 先查事件状态、不满足再问游戏钩子；`BuildListAsync`/`BuildQuestAsync` 组装协议。\n- `PlayerQuest.cs`：3 个协议（列表 / 接取 / 完成）。\n- `Service`：`Quest` 注入、`QuestCatalog` 属性、`OnQuestCompletedAsync` / `CheckQuestCondition` 两个钩子，`EchoQueryServiceEntity` 末尾触发上线触发判定。\n- `MainClass`：`HubConfig.Quest`、构造 store/service、注入目录与钩子、下线清理。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误",
+          "commitSubject": "hub 接入任务系统",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "96c8c51007609de2691eebbea6efc464835531ae",
+              "label": "hub 侧接入任务系统"
+            }
+          ]
+        },
+        {
+          "id": "t_11933367cd70",
+          "title": "新增 QuestSmoke 冒烟测试",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:33:52.909Z",
+          "updatedAt": "2026-11-04T11:37:31.245Z",
+          "note": "三种 Mode / 进度 / 触发 / 门椡 / 链式后继",
+          "summary": "新增 `abelkhan/tests/QuestSmoke`（可选 Redis，唯一前缀并清理），44 项断言覆盖：三种 Mode 的条件满足判定、触发条件对事件状态求值、`CanBeAccepted`（前置/已接/已完成）、`ProgressFull`（多条进度 + 无进度任务）、根任务集合、`PickNext` 的分支挑选顺序与前置 gating、事件状态在 Redis 上的 Count/Max/Flag 语义、接取（含初始进度、重复接取）、进度推进与按任务隔离读取、完成（移出进行中 + 记时间 + 清进度 + 重复完成拒绝 + 已完成后不能再接）、进行中上限、玩家数据重置。\n\n过程中修了一个真实设计缺陷：`QuestDefinition` 的派生属性（`Requires` / `Triggers` / `Progress` / `Completions` / `NextQuests`）原本用初始化器赋值，record 的 `with` 复制不会重算，会读到旧值——改成 `=>` 计算属性。",
+          "verification": "dotnet run QuestSmoke → 全部通过：44 项断言",
+          "commitSubject": "新增任务系统冒烟测试",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/quest/QuestCatalog.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/quest/QuestRules.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/QuestSmoke/Program.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/QuestSmoke/QuestSmoke.csproj"
+            }
+          ]
+        },
+        {
+          "id": "t_3f3d764bd1c2",
+          "title": "文档与构建验证",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:33:52.909Z",
+          "updatedAt": "2026-11-04T11:38:27.755Z",
+          "note": "docs/quest.md + README",
+          "summary": "新增 `docs/quest.md`（条件模型三种 Mode / 三条条件分工 / 任务定义示例 / 流程 / 根任务与「挑一」语义 / Redis 结构 / 协议 / 游戏接入 / 边界），README 增加 quest 条目，`quest` 与 `QuestSmoke` 加入解决方案；并清掉了 `BuildQuestAsync` 里一个恒等三元表达式的死逻辑。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误；QuestSmoke 44 / GuildSmoke 68 / ChatSmoke 26 / FriendSmoke 39 / LeaderboardSmoke 16 / ShopSmoke 57 / InventorySmoke 55 全部通过",
+          "commitSubject": "补任务系统文档与 README",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "docs/quest.md"
+            },
+            {
+              "kind": "change",
+              "path": "README.md"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "g_a3cd8ab62c69",
+      "title": "实现联盟/帮会系统",
+      "todos": [
+        {
+          "id": "t_4928800bcc47",
+          "title": "新建 guild 工程（存储层与任务目录）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:04:53.909Z",
+          "updatedAt": "2026-11-04T11:05:52.053Z",
+          "note": "namespace guild：Settings/Models/Keys/TaskCatalog+Definition/GuildStore（~14 段 Lua）",
+          "summary": "新建 `abelkhan/guild`：`GuildModels`（`GuildRole` / `GuildInfo` / `GuildMember` / `GuildTaskState` / `GuildTaskCompletion` / `GuildCodes`）、`GuildSettings`（成员/副帮主/申请/邀请上限 + 名字校验归一化 + `DefaultTaskIds`）、`GuildKeys`（统一 `{guild}` hash tag）、`GuildTaskCatalog` + `GuildTaskDefinition`（仿 `ItemCatalog`）、`GuildStore`（14 段 Lua + 查询方法）。\n\n所有多 key 变更都在 Lua 内原子完成：创建（名字唯一 + 一人一会）、邀请、申请、审批（上限 = 全局默认 + 帮会附加，与写入同脚本）、接受邀请（顺带自愈已解散帮会的过期邀请）、退出（帮主必须先转让）、踢人（不能踢同级/更高）、设职位（副帮主上限）、转让、解散（清理成员索引/任务/名字索引并返回成员名单）、改名、公告、任务发布/取消/领取/加进度。",
+          "verification": "dotnet build abelkhan/guild → 0 警告 0 错误",
+          "commitSubject": "新增 guild 工程（帮会存储层与任务目录）",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "132e65be751596a1c0301892c5f0b315bad64408",
+              "label": "新建 guild 工程（存储层与任务目录）"
+            }
+          ]
+        },
+        {
+          "id": "t_d5cfd3635e39",
+          "title": "新增 proto 与 Consts 常量",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:04:53.909Z",
+          "updatedAt": "2026-11-04T11:06:07.171Z",
+          "note": "client.proto 16 协议 + 4 通知；Consts",
+          "summary": "client.proto 新增 `ClientGuildMemberInfo` / `ClientGuildTaskInfo` / `ClientGuildInfoResult` + 17 个请求/响应 + 4 个通知（更新/邀请/移除/任务变化）；Consts 补 17 个请求方法名与 4 个通知方法名；proto 重新生成。",
+          "verification": "dotnet build abelkhan/proto → 0 警告 0 错误；dotnet build abelkhan/consts → 0 警告 0 错误",
+          "commitSubject": "新增帮会协议与常量",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "fd16c53d8e9b29481401cedd57191309fadec44e",
+              "label": "新增 proto 与 Consts 常量"
+            }
+          ]
+        },
+        {
+          "id": "t_eaff8da55c07",
+          "title": "聊天侧增加帮会作用域注入点",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:04:53.909Z",
+          "updatedAt": "2026-11-04T11:06:40.828Z",
+          "note": "ChatService 加 GuildScopeResolver",
+          "summary": "`ChatService` 新增 `GuildScopeResolver` 注入点，`ResolveScope` 里 `ChatScope.Guild` 优先用它、否则回退到 `Player.GetChatScope`。这样帮会 id 只由帮会系统一处回答，游戏重写 `GetChatScope` 忘了调 base 也不会让帮会频道静默失效。",
+          "verification": "dotnet build abelkhan/hub → 0 警告 0 错误",
+          "commitSubject": "聊天增加帮会作用域注入点",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "2c6d34d5562ca4a89c69606a6e54504763cb1980",
+              "label": "聊天侧增加帮会作用域注入点"
+            }
+          ]
+        },
+        {
+          "id": "t_997d08f58d51",
+          "title": "hub 侧接入帮会",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:04:53.909Z",
+          "updatedAt": "2026-11-04T11:08:10.496Z",
+          "note": "GuildService（成员缓存/通知/任务进度）、PlayerGuild、Service/MainClass 接入",
+          "summary": "hub 侧完整接入：\n\n- `GuildService`：本 hub 的「玩家→帮会」缓存、上下线同步、`ApplyMembershipAsync` 把帮会 id 同步给聊天帮会频道、`NotifyGuildUpdatedAsync`/`NotifyTaskUpdatedAsync`（按 presence 批量解析实体 id，走 `entity_{userId}_client_mq` 跨 hub 投递）、`AddTaskProgressAsync`（游戏上报进度 → 达 Target 置 finished → 回调钩子）、`BuildInfoAsync`/`BuildTaskInfoAsync` 组装协议。\n- `PlayerGuild.cs`：17 个协议 + `GuildId`/`GuildRole` 本地镜像 + `client_guild_info` 每次从 Redis 重新校正镜像（入帮/被踢可能发生在别的 hub，靠这一下自愈并修正聊天作用域）；创建帮会后自动发布 `DefaultTaskIds` 里存在于目录的任务。\n- `Service`：`Guild` 注入、`GuildTaskCatalog` 属性、三个游戏钩子（`ResolveGuildDisplayAsync` / `CheckGuildCreate` / `OnGuildTaskCompletedAsync`）；上线顺序调整为先帮会再聊天（聊天要读帮会作用域）。\n- `MainClass`：`HubConfig.Guild`、构造 store/service、注入 presence 查询与各钩子、把 `ChatService.GuildScopeResolver` 接到帮会系统、下线时清理帮会缓存。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误",
+          "commitSubject": "hub 接入帮会系统",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "2a4d95d0cdd71af565bf09f48578b2ef4efb763e",
+              "label": "hub 侧接入帮会"
+            }
+          ]
+        },
+        {
+          "id": "t_5352a7b54ee8",
+          "title": "新增 GuildSmoke 冒烟测试",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:04:53.909Z",
+          "updatedAt": "2026-11-04T11:08:46.964Z",
+          "note": "创建/邀请/申请/权限/转让/解散/任务全流程",
+          "summary": "新增 `abelkhan/tests/GuildSmoke`（可选 Redis，唯一前缀并清理），68 项断言覆盖：任务目录注册与查询、帮会名校验（长度/花括号/大小写归一化）、创建与重名与一人一会、邀请→接受（含重复接受）、申请→审批、满员拒绝、`SetMemberCapExtra` 扩容后放行、升副帮主与副帮主名额上限、踢人权限（副帮主可踢成员、不能踢帮主、成员不能踢人）、帮主不能直接退出、转让后职位互换、解散清理（信息/成员索引/帮会索引）、任务发布/重复发布/领取/重复领取/进度累加/达目标完成/未领取不能上报/完成任务/取消并清理进度。",
+          "verification": "dotnet run GuildSmoke → 全部通过：68 项断言",
+          "commitSubject": "新增帮会系统冒烟测试",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/GuildSmoke/GuildSmoke.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/GuildSmoke/Program.cs"
+            }
+          ]
+        },
+        {
+          "id": "t_5a3667de7115",
+          "title": "文档与构建验证",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T11:04:53.909Z",
+          "updatedAt": "2026-11-04T11:09:18.099Z",
+          "note": "docs/guild.md + README",
+          "summary": "新增 `docs/guild.md`（文件职责 / Redis 结构 / 创建 / 职位权限矩阵 / 帮会任务目录与生命周期 / 帮会频道复用说明 / 17 个协议与 4 个通知 / 上限扩展 / 跨 hub 镜像自愈的边界说明），README 增加 guild 条目，`guild` 与 `GuildSmoke` 加入解决方案。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误；GuildSmoke 68 / ChatSmoke 26 / FriendSmoke 39 / LeaderboardSmoke 16 / ShopSmoke 57 / InventorySmoke 55 全部通过",
+          "commitSubject": "补帮会系统文档与 README",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "docs/guild.md"
+            },
+            {
+              "kind": "change",
+              "path": "README.md"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "g_b4cd3670703d",
+      "title": "实现聊天系统（频道跨 hub 扇出 + 私聊）",
+      "todos": [
+        {
+          "id": "t_80ae37a4cfe1",
+          "title": "给 RedisHandle 补 pub/sub 能力",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:45:01.853Z",
+          "updatedAt": "2026-11-04T10:45:18.873Z",
+          "note": "core/RedisHandle.cs：Publish/Subscribe + 重连后自动重订阅",
+          "summary": "`RedisHandle` 新增 `Publish` / `Subscribe`：订阅关系记在 `_subscriptions` 里，`Recover` 改为把 `Resubscribe` 作为 `afterRecover` 传给 `RedisConnectionHelper.Recover`，重连成功后自动把通道补回来——否则 Redis 抖动一次，频道广播就会永久静默。",
+          "verification": "dotnet build abelkhan/core → 0 警告 0 错误",
+          "commitSubject": "RedisHandle 支持 pub/sub 并在重连后自动重订阅",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "70ca5843db9775060fd9aebc787efa86f8cdf66c",
+              "label": "给 RedisHandle 补 pub/sub 能力"
+            }
+          ]
+        },
+        {
+          "id": "t_0b4ad4e10530",
+          "title": "新建 chat 工程",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:45:01.853Z",
+          "updatedAt": "2026-11-04T10:45:37.996Z",
+          "note": "namespace chat：ChatSettings/Models/Keys/Store（历史/冷却/publish）",
+          "summary": "新建 `abelkhan/chat`：`ChatModels`（`ChatScope` / `ChatChannel` / `ChatEntry` / `ChatCodes`）、`ChatSettings`（频道清单 + ZoneId/ServerId + 长度清洗）、`ChatKeys`、`ChatStore`（Lua 原子 `LPUSH`+`LTRIM` 写历史、倒序读取成时间正序、`SET NX PX` 冷却、`Publish`/`Subscribe` 封装）。",
+          "verification": "dotnet build abelkhan/chat → 0 警告 0 错误",
+          "commitSubject": "新增 chat 工程（频道历史 / 冷却 / 跨 hub 广播）",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "2177f1145662c82736e78abff8306cc353738c98",
+              "label": "新建 chat 工程"
+            }
+          ]
+        },
+        {
+          "id": "t_e5047cb02aa9",
+          "title": "新增 proto 与 Consts 常量",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:45:01.853Z",
+          "updatedAt": "2026-11-04T10:45:51.519Z",
+          "note": "client.proto 4 请求 + 2 通知 + ClientChatEntry；hub_hub.proto ChatBroadcast；Consts",
+          "summary": "client.proto 新增 `ClientChatEntry` / `ClientChatChannelInfo` + 4 个请求（频道列表 / 发言 / 历史 / 私聊）+ 2 个通知；hub_hub.proto 新增 `ChatBroadcast`（import client.proto 复用 `ClientChatEntry`）；Consts 补对应方法名；全部 proto 重新生成。",
+          "verification": "dotnet build abelkhan/proto → 0 警告 0 错误；dotnet build abelkhan/consts → 0 警告 0 错误",
+          "commitSubject": "新增聊天协议与跨 hub 广播消息",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "aa193f95d7facbdec6788a58b36bcf50bad5d9a5",
+              "label": "新增 proto 与 Consts 常量"
+            }
+          ]
+        },
+        {
+          "id": "t_72eb30909ed2",
+          "title": "hub 侧接入聊天",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:45:01.853Z",
+          "updatedAt": "2026-11-04T10:47:02.392Z",
+          "note": "ChatService（成员索引/广播路由/私聊）、PlayerChat、Service/MainClass 接入",
+          "summary": "hub 侧接入：\n\n- `ChatService`：`OnOnlineAsync` 解析每个作用域建本地成员索引（Zone/Server 用配置常量，其余走 `Player.GetChatScope`），`SetScope`/`RefreshScopes` 增量更新，`OnOfflineAsync` 清理；`SendChannelAsync` 走「校验→内容过滤→作用域→冷却→写历史→pub/sub 发布」；`OnBroadcastAsync` 只推给本 hub 命中 `(频道,scopeId)` 的成员；`SendPrivateAsync` 读 presence 判断在线后投递（不存离线）。\n- `PlayerChat.cs`：4 个协议 + 游戏钩子 `GetChatScope` / `FilterChatContent` + `SetChatScope`/`RefreshChatScopes`（切场景/入帮/转门派时调）。\n- `Service`：`Chat` 注入 + `ResolveChatDisplayAsync` 钩子，`EchoQueryServiceEntity` 末尾触发 `OnOnlineAsync`。\n- `MainClass`：`HubConfig.Chat`、构造 store/service、注入 presence 查询委托、订阅 `chat:broadcast`（回调丢线程池）、下线时同时清理 friend 与 chat 索引。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误",
+          "commitSubject": "hub 接入聊天（频道扇出 + 私聊）",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "442639a380f784a7b03c71bc4595344da5719667",
+              "label": "hub 侧接入聊天"
+            }
+          ]
+        },
+        {
+          "id": "t_4ac8138fb439",
+          "title": "新增 ChatSmoke 冒烟测试",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:45:01.853Z",
+          "updatedAt": "2026-11-04T10:47:25.121Z",
+          "note": "冷却 / 历史裁剪与顺序 / pub-sub 往返 / 作用域 key",
+          "summary": "新增 `abelkhan/tests/ChatSmoke`（可选 Redis，唯一前缀并清理），26 项断言覆盖：频道查找（大小写不敏感 / 未知频道）、key 生成、内容清洗（首尾空白 / 控制字符 / 截断）、频道与私聊冷却（同频道拒绝、跨用户/跨频道互不影响、冷却为 0 不限制）、历史写入与 LTRIM 裁剪、历史时间正序、作用域隔离、HistoryCount=0 不落历史、读取条数夹取、pub/sub 发布→订阅往返（含订阅生效等待）。",
+          "verification": "dotnet run ChatSmoke → 全部通过：26 项断言",
+          "commitSubject": "新增聊天系统冒烟测试",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/ChatSmoke/ChatSmoke.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/ChatSmoke/Program.cs"
+            }
+          ]
+        },
+        {
+          "id": "t_6ce2dfce81b7",
+          "title": "文档与构建验证",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:45:01.853Z",
+          "updatedAt": "2026-11-04T10:48:13.698Z",
+          "note": "docs/chat.md + README",
+          "summary": "新增 `docs/chat.md`（文件职责 / 频道与作用域 / 成员索引与群发路径 / 私聊 / Redis 结构 / 协议 / 游戏接入 / 边界），README 增加 chat 条目。\n\n同时加固两处：`OnBroadcastAsync` 对全区/全服频道增加 `scope_id == ZoneId/ServerId` 校验（同一个 Redis 跑多个区时不会串区）；私聊的 presence 查询委托去掉了 null-forgiving，friend store 未初始化时安全返回「离线」。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误；ChatSmoke 26 / FriendSmoke 39 / LeaderboardSmoke 16 / ShopSmoke 57 / InventorySmoke 55 全部通过",
+          "commitSubject": "补聊天文档并加固跨区广播隔离",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Chat/ChatService.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/MainClass.cs"
+            },
+            {
+              "kind": "change",
+              "path": "docs/chat.md"
+            },
+            {
+              "kind": "change",
+              "path": "README.md"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "g_180ae9fd7e7c",
+      "title": "实现好友系统（离线申请/占位/跨服确认）",
+      "todos": [
+        {
+          "id": "t_e6b32af46e8c",
+          "title": "新建 friend 工程（settings/keys/models/store + Lua）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:17:42.684Z",
+          "updatedAt": "2026-11-04T10:18:50.544Z",
+          "note": "namespace friend，仿 leaderboard；5 个 Lua：申请/占位/确认/回滚/删除",
+          "summary": "新建 `abelkhan/friend` 工程（namespace `friend`）：Settings / Keys / Models / Store。关系数据全在 Redis（`{friend}` hash tag 保证 Cluster 同 slot），6 段 Lua 分别负责申请、占位、确认、回滚、删除、超时回收；presence/route/hub 指令队列也由该层提供。",
+          "verification": "dotnet build abelkhan/friend → 0 警告 0 错误",
+          "commitSubject": "新增 friend 工程（好友关系 Redis 存储层）",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "807c1b3f82375f5a95541e8dbb21807f2c98dc82",
+              "label": "新建 friend 工程（settings/keys/models/store + Lua）"
+            }
+          ]
+        },
+        {
+          "id": "t_b98364c193ef",
+          "title": "新增 proto 与 Consts 常量",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:17:42.684Z",
+          "updatedAt": "2026-11-04T10:19:14.525Z",
+          "note": "client.proto 6 协议 + notify，hub_hub.proto ConfirmAdd，Consts 常量，重新生成",
+          "summary": "client.proto 新增 6 个请求/响应 + 6 个通知（ClientFriend*）；hub_hub.proto 新增 FriendConfirmAdd / FriendConfirmAddResult（跨服确认 + 回执）；hub_gate.proto 的 ClientDisconnect 增加 user_id / entity_id 供下线推送使用；Consts 增加对应方法名常量；全部 proto 重新生成。",
+          "verification": "dotnet build abelkhan/proto → 0 警告 0 错误；dotnet build abelkhan/consts → 0 警告 0 错误；dotnet build abelkhan/gate → 0 警告 0 错误",
+          "commitSubject": "新增好友协议与跨服确认消息",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "5c9ddd66c14b593834e0275427bf46ad3fcbc28e",
+              "label": "新增 proto 与 Consts 常量"
+            }
+          ]
+        },
+        {
+          "id": "t_0d74f06738ca",
+          "title": "gate 侧 presence 与下线上报",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:17:42.684Z",
+          "updatedAt": "2026-11-04T10:19:48.841Z",
+          "note": "presence 刷新/释放、ClientDisconnect 带 user_id 上报",
+          "summary": "gate 侧：Client 增加 EntityId（由 HubCreatePlayerEntity 写入）；TickClients 每 3s 用 Task.Run 批量刷新在线玩家 presence（上一轮未跑完则跳过）；连接被剔除时用「GET 值等于本 gateId 才 DEL」的 Lua 释放 presence，并发送带 user_id/entity_id 的 ClientDisconnect 给实体所属 hub（有直连网络走网络，否则落 entity_{id}_server_mq）。GateConfig 增加 Friend 段。",
+          "verification": "dotnet build abelkhan/gate → 0 警告 0 错误",
+          "commitSubject": "gate 维护 presence 并上报下线事件",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "865e2fc58ecc6837efc83922e5f793a957d1e76b",
+              "label": "gate 侧 presence 与下线上报"
+            }
+          ]
+        },
+        {
+          "id": "t_332d01a5dc61",
+          "title": "hub 侧 FriendService 与协议接入",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:17:42.684Z",
+          "updatedAt": "2026-11-04T10:22:08.933Z",
+          "note": "FriendService：OnOnline/OnOffline/ConfirmAdd/离线实例；hub mq 消费、占位超时扫描、路由刷新",
+          "summary": "hub 侧完整接入：\n\n- `FriendService`（编排层）：`OnOnlineAsync` 写路由 + 推待处理申请 + 给在线好友推上线事件；`OnOfflineAsync` 推下线；`AcceptAsync` 实现「占位 → 本 hub/远端 MQ/离线锁+离线实例 → 等回执 → 清占位刷新列表」并带超时回滚；`HandleHubCommandAsync` 处理跨 hub 确认与回执；`SweepReservesAsync` 回收超期占位并推超时通知；`RefreshRoutesAsync` 续期路由。\n- 通知统一走 `entity_{userId}_client_mq`（gate 按 userId 找连接），因此好友在别的 hub 上也能收到；presence 里带了 entityId 供投递使用。\n- `PlayerFriend.cs`：6 个协议 + `Friends`/`PendingFriendReserve` 本地镜像 + `SyncFriendMirrorAsync` 存档镜像钩子。\n- `Service`：新增 `Friend` 注入、`ResolveFriendDisplayAsync` / `SyncFriendMirrorAsync` / `LoadOfflinePlayerAsync` 三个游戏钩子，`EchoQueryServiceEntity` 末尾触发 `OnOnlineAsync`。\n- `MainClass`：`HubConfig.Friend` / `FriendSweepIntervalMs` / `FriendSweepBatchSize`，构造并注入 store/service，启动 `hub:{hubId}:mq` 消费循环、占位回收定时器、路由续期，并把 `GateMsgHandle.OnDisconnect` 接到 `OnOfflineAsync`。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误",
+          "commitSubject": "hub 接入好友系统与跨服确认",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/friend/FriendModels.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/friend/FriendStore.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Friend/FriendService.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Friend/PlayerFriend.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/GateMsgHandle.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/hub.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/MainClass.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Service.cs"
+            }
+          ]
+        },
+        {
+          "id": "t_0bf64038ac15",
+          "title": "新增 FriendSmoke 冒烟测试",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:17:42.684Z",
+          "updatedAt": "2026-11-04T10:22:58.724Z",
+          "note": "仿 ShopSmoke，可选 Redis",
+          "summary": "新增 `abelkhan/tests/FriendSmoke`（可选 Redis，唯一 key 前缀并清理），39 项断言覆盖：申请→占位→确认的完整链路、重复/自我申请、双向好友可见、收件箱与已发列表清理、全局上限拦截、extra 扩容、申请方自身满额拦截、占位超时扫描回收、拒绝、删除（双向 + 残留清理）、presence 带 gateId+entityId 与「gateId 不匹配不误删」、路由、跨 hub 队列顺序。",
+          "verification": "dotnet run FriendSmoke → 全部通过：39 项断言；LeaderboardSmoke → 16 项；ShopSmoke → 57 项；InventorySmoke → 55 项（均无回归）",
+          "commitSubject": "新增好友系统冒烟测试",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FriendSmoke/FriendSmoke.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FriendSmoke/Program.cs"
+            }
+          ]
+        },
+        {
+          "id": "t_ae06517ac816",
+          "title": "文档与构建验证",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T10:17:42.684Z",
+          "updatedAt": "2026-11-04T10:25:01.230Z",
+          "note": "docs/friend.md + README",
+          "summary": "新增 `docs/friend.md`（文件职责 / Redis 结构 / 上限方案 / 加好友六步与失败处理 / presence 与 gate 权威性 / 协议表 / 游戏接入钩子 / 边界），README 增加 friend 条目；并把 `friend` 与 `FriendSmoke` 加入解决方案。\n\n顺带修了两处实现问题：上线推「待处理申请」时 presence 可能还没被 gate 写入（3s 刷新），改为本 hub 在线玩家直接按 `player.EntityId` 投递；好友上下线的批量推送不再逐条重查 presence（去掉 N+1）。同时新增 `AcceptTimeoutMs`（默认 5s）并说明原因：同意请求在 Player 实体的任务队列里同步等待回执，长时间等待会拖住该玩家其它请求。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误；FriendSmoke → 39 项断言通过；LeaderboardSmoke → 16；ShopSmoke → 57；InventorySmoke → 55（无回归）",
+          "commitSubject": "补好友系统文档与 README",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/friend/FriendSettings.cs"
+            },
+            {
+              "kind": "change",
+              "path": "docs/friend.md"
+            },
+            {
+              "kind": "change",
+              "path": "README.md"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "g_49f0f298372c",
+      "title": "实现 Redis ZSET 通用排行榜（hub 侧）",
+      "todos": [
+        {
+          "id": "t_c910e4bf4820",
+          "title": "新建 leaderboard 工程（settings/keys/store/models）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T09:32:11.022Z",
+          "updatedAt": "2026-11-04T09:33:31.952Z",
+          "note": "abelkhan/leaderboard/leaderboard.csproj，namespace leaderboard，仿 shop",
+          "summary": "新建 leaderboard 工程（namespace `leaderboard`），仿 shop 拆成 Settings / Keys / Models / Store 四个文件。Store 的打榜走单 key Lua（ZADD GT + 裁剪 + ZREVRANK），拉榜/名次/重置用单 key 命令。",
+          "verification": "dotnet build abelkhan/leaderboard → 0 警告 0 错误",
+          "commitSubject": "新增 leaderboard 工程（Redis ZSET 排行榜存储层）",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "d419ab32695266ed6f943647a07e72d235c9d2e8",
+              "label": "新建 leaderboard 工程（settings/keys/store/models）"
+            }
+          ]
+        },
+        {
+          "id": "t_6f3d8a841761",
+          "title": "增加 proto 消息与 Consts 常量并重新生成 Client.cs",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T09:32:11.022Z",
+          "updatedAt": "2026-11-04T09:36:12.902Z",
+          "note": "proto/client.proto 新增 ClientLeaderboard*；protoc 重新生成 client.proto",
+          "summary": "在 proto/client.proto 新增 9 个 ClientLeaderboard* 消息（提交/区间/条目/名次/重置），用 protoc 重新生成 abelkhan/proto/Client.cs（diff 仅新增 + 描述符尾部重写，无既有内容重排）；Consts 增加 4 个方法名常量。",
+          "verification": "dotnet build abelkhan/proto → 0 警告 0 错误；dotnet build abelkhan/consts → 0 警告 0 错误",
+          "commitSubject": "新增排行榜协议消息与常量",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/consts/Consts.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/hub.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Leaderboard/PlayerLeaderboard.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/MainClass.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Service.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/proto/Client.cs"
+            },
+            {
+              "kind": "change",
+              "path": "proto/client.proto"
+            }
+          ]
+        },
+        {
+          "id": "t_0fd2419a0bf2",
+          "title": "hub 侧接入（Service/Player/MainClass 注入）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T09:32:11.022Z",
+          "updatedAt": "2026-11-04T09:36:12.523Z",
+          "note": "HubConfig.Leaderboard、Service.Leaderboard+展示/权限钩子、RegisterLeaderboardRequests",
+          "summary": "hub 侧接入：hub.csproj 引用 leaderboard 工程；HubConfig.Leaderboard + MainClass 构造并注入 LeaderboardStore；Service 增加 Leaderboard 属性、展示信息钩子 ResolveLeaderboardDisplayAsync、重置权限钩子 CanResetLeaderboard；新增 PlayerLeaderboard.cs 注册 4 个协议并做区间夹取与展示信息批量拼装。",
+          "verification": "dotnet build abelkhan/hub → 0 警告 0 错误",
+          "commitSubject": "hub 接入排行榜协议与存储注入"
+        },
+        {
+          "id": "t_2c6883291575",
+          "title": "新增 LeaderboardSmoke 冒烟测试",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T09:32:11.022Z",
+          "updatedAt": "2026-11-04T09:39:51.366Z",
+          "note": "仿 ShopSmoke，可选 Redis",
+          "summary": "新增 LeaderboardSmoke 冒烟测试（仿 ShopSmoke，可选 Redis，唯一 key 前缀并清理）：覆盖打榜降序、ZADD GT 仅保留最高分、查名次、区间拉取、MaxEntries 裁剪、重置。过程中发现并修复两个 Lua 语义问题：ZREVRANK 0-based 需 +1；ZADD 返回值需加 CH 才能区分「更新」与「未变化」。",
+          "verification": "dotnet run LeaderboardSmoke → 全部通过：16 项断言",
+          "commitSubject": "新增排行榜冒烟测试",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/abelkhan.sln"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/LeaderboardSmoke/LeaderboardSmoke.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/LeaderboardSmoke/Program.cs"
+            }
+          ]
+        },
+        {
+          "id": "t_aa4992e0728e",
+          "title": "构建并运行验证",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T09:32:11.022Z",
+          "updatedAt": "2026-11-04T09:39:51.029Z",
+          "note": "dotnet build + LeaderboardSmoke",
+          "summary": "leaderboard/LeaderboardSmoke 加入解决方案，整包 dotnet build 通过。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误",
+          "commitSubject": "leaderboard 与冒烟测试加入解决方案"
+        },
+        {
+          "id": "t_0b984e6d5fa5",
+          "title": "补 docs/leaderboard.md 文档",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T09:32:11.022Z",
+          "updatedAt": "2026-11-04T09:41:11.154Z",
+          "note": "仿 docs/shop.md 风格",
+          "summary": "新增 docs/leaderboard.md（文件职责 / 数据流 / Redis 结构 / 4 个协议 / 游戏接入钩子 / 边界与后续），README 增加 leaderboard 条目；并给 client/Player.cs 补齐 4 个 C# 客户端封装，使功能对 C# 客户端开箱可用。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误；dotnet run LeaderboardSmoke → 16 项断言全通过",
+          "commitSubject": "补排行榜文档与 C# 客户端封装",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "client/Player.cs"
+            },
+            {
+              "kind": "change",
+              "path": "docs/leaderboard.md"
+            },
+            {
+              "kind": "change",
+              "path": "README.md"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "g_6b5e921dd6d3",
+      "title": "排行榜重置改为走 admin",
+      "todos": [
+        {
+          "id": "t_e93b6269207e",
+          "title": "移除客户端重置协议（proto/Consts/hub/client）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T09:44:10.620Z",
+          "updatedAt": "2026-11-04T09:44:45.029Z",
+          "summary": "移除客户端重置路径：client.proto 删除 ClientLeaderboardReset/Result 并重新生成 Client.cs；Consts、hub PlayerLeaderboard、Service.CanResetLeaderboard 钩子、client/Player.cs 封装全部删除。store 级 ResetAsync 保留（改由 admin 调用）。",
+          "verification": "dotnet build abelkhan/hub → 0 警告 0 错误；dotnet build client → 0 警告 0 错误",
+          "commitSubject": "移除客户端重置排行榜协议",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/admin/admin.csproj"
+            }
+          ]
+        },
+        {
+          "id": "t_ce26a13fd5c9",
+          "title": "新增 admin 重置排行榜接口",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T09:44:10.621Z",
+          "updatedAt": "2026-11-04T09:46:33.984Z",
+          "summary": "admin 侧新增重置接口：admin.csproj 引用 leaderboard；AdminConfig.Leaderboard；AdminDataService 构造 LeaderboardStore 并加 ResetLeaderboard(boardId)；MainClass 加 POST /api/leaderboard/reset 端点（boardId 为空返回 400）与配置日志；config.example.json 补 Leaderboard 段。",
+          "verification": "dotnet build abelkhan/admin → 0 警告 0 错误",
+          "commitSubject": "admin 新增重置排行榜接口",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/admin/admin.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/admin/config.example.json"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/admin/DataService.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/admin/MainClass.cs"
+            }
+          ]
+        },
+        {
+          "id": "t_0aa9a16b73eb",
+          "title": "更新文档并构建验证",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-11-04T09:44:10.622Z",
+          "updatedAt": "2026-11-04T09:46:33.699Z",
+          "summary": "docs/leaderboard.md 同步为「重置走 admin」：文件职责/数据流/协议表/客户端示例/接入说明全部更新，新增第 6 节重置（admin 后台）并重排边界章节。",
+          "verification": "dotnet build abelkhan/abelkhan.sln → 0 警告 0 错误；dotnet run LeaderboardSmoke → 16 项断言全通过",
+          "commitSubject": "更新排行榜文档：重置改走 admin"
+        }
+      ]
+    }
+  ],
+  "summary": "## Summary\n\n本轮计划完成了**顶号（登录挤占）与玩家实体跨 hub 迁移**，并修好了它们依赖的两个前置缺陷：登录入口断链（`_gateWaitQueue` 从未播种，`OnRequestService` 生产路径永不触发）和 `Actor` 队列无人 drain（`PostTask` 入队后永不执行，客户端请求会被静默丢弃）。\n\n顶号与迁移共用一条 Redis 会话归属记录 `session:{userId} = {hub,gate,conn,entity,seq}`（单条 Lua 原子 claim，seq 兼作迁移围栏）和同一条 hub→hub 命令通道 `hub_hub_{hubId}_mq`。迁移按六阶段执行：切割（buffer + actor fence）→ 落地（Save）→ 重建（`LoadOfflinePlayerAsync` + 重挂协议 + replay buffer）→ 转尾（墓碑转发）→ 接管（墓碑静默后 re-point gate）→ 收尾；**gate re-point 放在最后**以保证客户端请求不乱序，墓碑转发保证窗口内请求不丢。\n\n编排逻辑抽成可注入的 `SessionCoordinator`，使 harness 能用同一份 Redis 起两个 hub 节点真测跨 hub 顶号与迁移。\n\n## Changes\n\n- **P0**：gate accept 登录推送统一到 `entity_{serviceName}_server_mq`；hub 启动播种服务队列 + 新建实体入轮转（`EnqueueMqRotation`）。\n- **新增** `abelkhan/hub/Session/`：`SessionRegistry`（Lua claim/refresh/release）、`SessionCoordinator`（顶号 + 迁移 + hub 级命令分发 + 墓碑转发）、`MigrationModels`、`BufferedClientMsg`。\n- **hub_hub.proto** 新增 5 个 hub 级消息（`HubSessionReplaced` / `HubMigrateRequest` / `HubMigrateForward` / `HubMigrateQuiet` / `HubMigrateResult`）；`Consts` 补对应方法名。\n- **BaseEntity**：迁移切割缓冲（`BeginMigrationBuffering` / `TakeMigrationBuffer` / `OnDoMsg` 入口缓冲判断）；`RegisterHubNotify` 改幂等。\n- **Service**：`RegisterPlayerProtocols`（登录与迁移共用）、`AttachMigratedPlayerAsync`、`RebindAsync` / `AttachClientOnly` / `DiscardAsync` / `DetachPlayerAsync`、`PeekUserId` 与三个生命周期钩子；`Player.Save` 改 virtual。\n- **MainClass**：委托 `SessionCoordinator`，暴露 `MigrateAsync(userId, targetHubId, options)`。\n- **测试**：ProtocolSmoke harness 重写为双 hub 节点（MiniGate 按 entityId 记归属，等价 gate 的 RegisterNetwork 切换）；新增顶号 12 项 + 迁移 13 项 + Actor 自调度 6 项断言。\n- **文档**：`docs/session-migration.md`。\n\n实现中修掉的三个真实缺陷：`RebindAsync` 误抄 `(key,old)=>old` 导致重绑静默 no-op；`HubSessionReplaced` 的 EntityId 留空被 hub 级分发吞掉；迁移重建漏挂协议导致全部请求 `method not exist`。三处均由新测试抓出。\n\n## Testing\n\n- `dotnet build abelkhan/abelkhan.sln` → 0 错误；Stride 解决方案 → 0 错误\n- `ProtocolSmoke` → 通过 189 项，失败 0 项（含顶号 12、迁移 13、Actor 6、监控 14、邮件 14）\n- 回归：InventorySmoke 62 / QuestSmoke 44 / GuildSmoke 68 / ChatSmoke 26 / FriendSmoke 39 / LeaderboardSmoke 16 / ShopSmoke 57 全通过\n\n## 已知边界\n\n- 迁移窗口（约 grace + 传输，秒级）内客户端请求延迟变高但不失败；buffer 超 512 条或整体超 10s 会失败回滚（不丢请求）。\n- `LoadOfflinePlayerAsync` 未实现（返回 null）时迁移返回 `not_found` 并回滚。\n- 未做：自动负载均衡 / 热点疏散、跨 Redis 前缀迁移。"
+}
