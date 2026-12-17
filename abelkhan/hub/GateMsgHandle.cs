@@ -14,7 +14,7 @@ public class GateMsgMqHandle
         _rpc.OnNotify += OnNotify;
     }
 
-    public event Action<string, string, string>? OnReconnect;
+    public event Action<string, string, string, byte[]>? OnReconnect;
     public event Action<string, string, string, byte[]>? OnRequestService;
 
     private void OnNotify(Notify ntf)
@@ -26,7 +26,7 @@ public class GateMsgMqHandle
                 case Consts.GateForwardClientRequestReconnect:
                 {
                     var msg = _rpc.OnMsg<GateForwardClientRequestReconnect>(ntf.Event.Content.ToByteArray());
-                    OnReconnect?.Invoke(msg.UserId, msg.GateName, msg.ConnId);
+                    OnReconnect?.Invoke(msg.UserId, msg.GateName, msg.ConnId, msg.Argv.ToByteArray());
                     break;
                 }
                 case Consts.GateForwardClientRequestService:

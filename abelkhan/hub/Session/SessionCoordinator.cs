@@ -65,10 +65,12 @@ public sealed class SessionCoordinator
 
     /// <summary>
     /// 登录入口：能复用就复用（顶号），不能复用才创建；随后占会话记录并踢旧会话。
+    /// <paramref name="userId"/> 可选：重连报文已明确给出账号时传进来（不依赖游戏从 argv 解析）。
     /// </summary>
-    public async Task<Player?> OnLoginAsync(Service service, string gateName, string connId, byte[] data)
+    public async Task<Player?> OnLoginAsync(Service service, string gateName, string connId, byte[] data,
+        string? userId = null)
     {
-        var player = await LoginOrReuseAsync(service, gateName, connId, data);
+        var player = await LoginOrReuseAsync(service, gateName, connId, data, userId);
         if (player == null)
         {
             return null;
@@ -86,9 +88,10 @@ public sealed class SessionCoordinator
         return player;
     }
 
-    private async Task<Player?> LoginOrReuseAsync(Service service, string gateName, string connId, byte[] data)
+    private async Task<Player?> LoginOrReuseAsync(Service service, string gateName, string connId, byte[] data,
+        string? userId = null)
     {
-        var peeked = service.PeekLoginUserId(data);
+        var peeked = string.IsNullOrEmpty(userId) ? service.PeekLoginUserId(data) : userId;
         if (peeked != null && TryGetLivePlayer(peeked, out var reused))
         {
             await service.RebindAsync(reused!, gateName, connId);

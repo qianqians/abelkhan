@@ -118,6 +118,14 @@ public class MainClass
 
     public static HubGlobalEvent? HubGlobalEvent => _hubGlobalEvent;
 
+    // 以下是 MainClass 与游戏逻辑共享的运行时对象（同一份实例）：
+    // 游戏构造 Service 需要 clients，CreateEntity 建 Player 需要 redis/clients/gates。
+    // redis 在 Run(cfg) 里才创建，登录请求进来时已就绪。
+    public ConcurrentDictionary<string, Client> Clients => _clients;
+    public ConcurrentDictionary<string, GateNetwork> Gates => _gates;
+    public ConcurrentDictionary<string, BaseEntity> Entities => _entities;
+    public RedisHandle? Redis => _redis;
+
     public event Action<Client>? OnClientConnected;
     private void TickClients(long tick)
     {
@@ -303,10 +311,44 @@ public class MainClass
         }
     }
 
-    private void OnReconnect(string userId, string gateName, string connId)
+    /// <summary>
+    /// 客户端重连（ClientRequestReconnect）：走和登录同一条会话路径。
+    /// 活着的玩家 → RebindAsync（换 clients 映射 + 重发 CreatePlayerEntity）；
+    /// 不在本 hub 的 → 按 argv 重建实体。userId 直接用报文里带的那份，
+    /// 不要求游戏的 PeekUserId 能解析 argv。
+    /// </summary>
+    // ReSharper disable once AsyncVoidMethod
+    private async void OnReconnect(string userId, string gateName, string connId, byte[] argv)
     {
-        var cli = new Client(userId, gateName, connId);
-        _ = _clients.AddOrUpdate(userId, cli, (_, _) => cli);
+        try
+        {
+            Service? service = null;
+            foreach (var s in _services.Values)
+            {
+                if (s.TryGetPlayer(userId) != null || s.PeekLoginUserId(argv) == userId)
+                {
+                    service = s;
+                    break;
+                }
+            }
+
+            if (service == null && _services.Count == 1)
+            {
+                service = _services.Values.First();
+            }
+
+            if (service == null)
+            {
+                Log.Error($"OnReconnect user:{userId} no service matched");
+                return;
+            }
+
+            await _session!.OnLoginAsync(service, gateName, connId, argv, userId);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"OnReconnect:{ex}");
+        }
     }
 
     // ReSharper disable once AsyncVoidMethod
