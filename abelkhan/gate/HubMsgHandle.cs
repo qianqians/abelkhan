@@ -16,6 +16,16 @@ public class HubGeneralMsgHandle(Dictionary<string, Client> clients,
         {
             if (clients.TryGetValue(msg.ConnId, out var cli))
             {
+                // 顶号 / 重连：同一 userId 在旧连接上的 cli 不能再收这个用户的消息
+                // （旧连接要等 TickClients 10s 超时才删，这期间按 userId 投递会挑到它）
+                foreach (var (oldConnId, other) in clients)
+                {
+                    if (oldConnId != msg.ConnId && other.UserId == msg.UserId)
+                    {
+                        other.UserId = null;
+                    }
+                }
+
                 var forward = new CreatePlayerEntity()
                 {
                     EntityId = msg.EntityId,
@@ -182,6 +192,8 @@ public class HubGeneralMsgHandle(Dictionary<string, Client> clients,
             if (clients.TryGetValue(msg.ConnId, out var cli))
             {
                 _ = cli.SendToClient(rpc.Notify(Consts.KickOff, forward));
+                // 被踢的连接立刻从 userId 路由里摘掉，避免后续消息继续投给这条旧连接
+                cli.UserId = null;
             }
         }
     }

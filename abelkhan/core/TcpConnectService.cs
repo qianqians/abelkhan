@@ -32,7 +32,10 @@ public class TcpConnectService
                     break;
                 }
 
-                reader.AdvanceTo(buffer.Start, buffer.End);
+                // OnReceive 已经把字节复制进自己的流缓冲，可以立刻标记消费完；
+                // 之前 AdvanceTo(buffer.Start, buffer.End) 没消费，下一轮 ReadAsync
+                // 会把同一段数据反复喂给 OnReceive（帧被无限重放）。
+                reader.AdvanceTo(buffer.End);
             }
             catch (Exception e)
             {

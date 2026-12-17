@@ -3,7 +3,114 @@
   "todos": [],
   "groups": [
     {
-      "id": "g_21603371a68c",
+      "id": "g_3c3ff97c6780",
+      "title": "搭建多进程全栈测试工程的服务端 logic",
+      "todos": [
+        {
+          "id": "t_f2d31706e786",
+          "title": "hub 暴露共享句柄并让重连走会话层",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-17T09:18:25.794Z",
+          "updatedAt": "2026-12-17T09:19:13.150Z",
+          "note": "MainClass 暴露 Clients/Gates/Entities/Redis 给游戏逻辑构造 Service/Player；GateMsgMqHandle+MainClass.OnReconnect+SessionCoordinator 支持真实 gate 的 ClientRequestReconnect（复用/重发 CreatePlayerEntity）",
+          "summary": "为游戏逻辑层铺好 hub 的扩展点：\n\n- `hub.MainClass` 新增只读属性 `Clients`/`Gates`/`Entities`/`Redis`，让游戏 `Service`/`Player` 共享 MainClass 的同一份运行时对象（否则 `SessionCoordinator` 的 `_clients`、`SendToGate` 用的 gates 会各持一份，顶号/回包都失效）。\n- 真实 gate 的 `ClientRequestReconnect` 原来只往 `_clients` 塞一个 Client、不建/不重发实体；现在 `GateMsgMqHandle.OnReconnect` 带上 `argv`，`MainClass.OnReconnect` 走 `SessionCoordinator.OnLoginAsync(..., userIdOverride: userId)`：活玩家 → `RebindAsync` 重发 `CreatePlayerEntity`，不在本 hub → 按 argv 重建。\n- `SessionCoordinator.OnLoginAsync/LoginOrReuseAsync` 增加可选 `userId` 参数（重连报文已有账号时不必依赖游戏 `PeekUserId` 解析 argv）。",
+          "verification": "dotnet build abelkhan/hub/hub.csproj → 0 错误（1 条既有 CS0649 警告）",
+          "commitSubject": "hub 暴露共享句柄并让重连走会话层",
+          "artifacts": [
+            {
+              "kind": "commit",
+              "sha": "6ee76bac1c47b2892ed4cc679c2a88fc4deadfc7",
+              "label": "hub 暴露共享句柄并让重连走会话层"
+            }
+          ]
+        },
+        {
+          "id": "t_ef78b164fbef",
+          "title": "新建 FullStackTest/Logic 工程（示例游戏逻辑 + 入口）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-17T09:18:25.794Z",
+          "updatedAt": "2026-12-17T09:20:01.144Z",
+          "note": "GameService(hub.Service) / GamePlayer(hub.Player) / Program.Main；argv=UTF8(userId) 登录；忽略 gate accept 的空 argv 推送；示例物品/任务/帮会任务目录与展示信息解析",
+          "summary": "新增 `abelkhan/tests/FullStackTest/Logic`（Exe，程序集 `Logic`）并加入 `abelkhan.sln`：\n\n- `Program.Main`：读 `HubConfig` 取 `ServiceName`（默认 `logic`）→ `new MainClass()` → `RegisterService` → `RunMain(args)`；注册名与 gate 的 `EnterService` 必须一致（gate 推 `entity_{EnterService}_server_mq`，hub 按已注册服务名轮询）。\n- `GameService`：登录 argv = UTF-8 userId；`PeekUserId`/`CreateEntity`（`entityId = \"player-\"+userId`）建档并恢复快照；覆写 `EchoQueryServiceEntity` 对 **空 argv 登录返回 null**（忽略 gate accept 自动推的那条 EnterService 请求，避免和客户端 `ClientRequestService` 登录重复建实体；`SessionCoordinator` 已能处理 null）；提供展示信息解析（聊天/好友/帮会/排行榜）、邮件条件、示例物品/任务/帮会任务目录、背包使用钩子、任务完成日志、`LoadOfflinePlayerAsync` 从内存快照重建。\n- `GamePlayer`：`FullInfo`/`ClientInfo` BSON（UserId/Nickname/Level）；`Save()` 覆写为进程内快照（不接 Mongo，传 null 给基类 mongo 参数）。",
+          "verification": "dotnet build abelkhan/tests/FullStackTest/Logic/Logic.csproj → 0 错误；dotnet sln add 已加入 abelkhan/tests 解决方案文件夹",
+          "commitSubject": "新增 FullStackTest Logic 服务端示例工程"
+        },
+        {
+          "id": "t_74a51e921334",
+          "title": "补齐 gate/hub 配置、证书与启停脚本",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-17T09:18:25.794Z",
+          "updatedAt": "2026-12-17T09:20:45.338Z",
+          "note": "config/gate.json、config/hub.json；certs 生成（dotnet dev-certs，Pfx）；scripts/start-server.ps1 + stop-server.ps1；README",
+          "summary": "补齐 FullStackTest 的配置、证书生成与启停脚本：\n\n- `config/gate.json`（GateId=gate-1，内网 9100 / wss 9102 / health 9103，EnterService=logic，Pfx=`../../certs/gate.pfx`，密码 fullstack，Friend.KeyPrefix=`fullstack:`）与 `config/hub.json`（HubId=logic-1，ServiceName=logic，health 9201，各子系统统一 Redis 前缀 `fullstack:`，Guild.DefaultTaskIds=guild-daily）。\n- `config/redis.conf` 最小 Redis 配置。\n- `scripts/start-server.ps1`：构建 gate+Logic → 缺失时 `dotnet dev-certs https -ep certs\\gate.pfx -p fullstack` 生成自签证书 → 按序启动 consul(dev 8500)/redis(6379)/gate/logic → 等待各自 `/health` 与 consul 健康检查 passing；每个进程独立 cwd（`logs\\<name>`）避免 `core.Log` 的 `log.txt` 同文件争用（gate 的 Pfx 路径按 cwd 写成 `../../certs/gate.pfx`）。脚本存为 UTF-8 with BOM，兼容 Windows PowerShell 5.1 读中文。\n- `scripts/stop-server.ps1` 按 `logs\\*.pid` 停进程；`README.md` 说明架构/端口/启动方式/登录约定/示例内容。",
+          "verification": "not verified（脚本/配置的验证放在端到端步骤统一做）",
+          "commitSubject": "补齐全栈测试工程服务端配置与启停脚本"
+        },
+        {
+          "id": "t_06a36ae658e4",
+          "title": "端到端验证多进程链路",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-17T09:18:25.794Z",
+          "updatedAt": "2026-12-17T09:36:01.901Z",
+          "note": "构建 sln → 起 consul dev + redis + gate + logic → 临时 WS 探测客户端（.thinkrail/context/_work）连 gate、登录、发聊天请求，验证日志无错误后清理",
+          "summary": "真实多进程链路跑通后，暴露并修掉了一批「只跑真进程才会踩到」的框架问题：\n\n- **gate `/health` 恒 503**：`gate/MainClass.cs` 的 while 主循环没调 `ServiceHealth.OnLoop()`（只在启动调了一次），10s 后 consul 把 gate 标 critical。已补。\n- **hub 发现不了 gate**：`hub/ConsulServiceWatcher.cs` 用 5 分钟长轮询 `Catalog.Services`，健康检查转 passing 不会推进 Catalog index，gate 注册时还不 passing 就再也看不到。改为 2s 周期重查。\n- **WebSocket 连上就断**：`core/WebSocketAcceptService.cs` 的 `app.Map` 委托 `ListenAccept(i)` 后直接 return，Kestrel 结束响应把刚 accept 的 WebSocket 关掉。改为 `await i.T` 保持到连接结束。\n- **TCP 链路帧被无限重放**：`core/TcpAcceptService.cs` / `core/TcpConnectService.cs` 的 `reader.AdvanceTo(buffer.Start, buffer.End)` 没消费数据 → 同一帧反复喂给 OnReceive。改为 `AdvanceTo(buffer.End)`。\n- **登录后首个请求偶发 `Entity not found`**：`Service.EchoQueryServiceEntity` 在 `RegisterEntity` 之前就下发了 CreatePlayerEntity。`hub.Service` 加 `RegisterEntityHook`（`MainClass` 注入 `RegisterEntity`），先登记再下发；`RegisterEntity` 改幂等；同时把 `NotifyPlayerOnlineAsync`（chat/friend/guild/quest 在线索引）提到下发实体之前。\n- **重连复用后聊天收不到广播**：`RebindAsync` 只下发实体、不重跑在线同步（断线时被清掉），且客户端首个请求会撞上同步竞态 → 复用迁移缓冲在同步期间缓冲请求、同步完回放；并推出 `Service.NotifyPlayerOnlineAsync` 统一三处上线同步。\n- **顶号后消息可能投给旧连接**：gate 旧 conn 的 cli 仍带同一 `UserId`（要等 10s 超时才删），按 userId 投递会挑到旧连接 → `OnHubCreatePlayerEntity` 清掉同 userId 旧 cli 的 UserId、`OnHubKickOffClient` 被踢后也清掉；hub 的 `OnDisconnect` 忽略过期 connId 的下线通知，避免误清新会话的在线状态。\n- 启动脚本补充等待 hub 回连 gate 内网口 9100（ESTABLISHED），避免刚 passing 就登录导致 `SendToGate gate-1 not found` 丢 CreatePlayerEntity。",
+          "verification": "- `dotnet build abelkhan/abelkhan.sln` → 0 错误\n- `powershell -File abelkhan\\tests\\FullStackTest\\scripts\\start-server.ps1`（从零：构建 gate+Logic、生成 certs\\gate.pfx、起 consul/redis(6380)/gate/logic）→ exit 0；consul gate/logic passing，hub 日志 `[New Server Registered] ServiceName:gate`，9100 ESTABLISHED\n- 临时探针 `.thinkrail/context/_work/Probe`（client SDK → wss://127.0.0.1:9102/）：ClientRequestService 登录得到 `player-u1` → RequestChatChannels 5 个频道 → SendChatMessage 并收到广播 → RequestQuestList active=1；再用 ClientRequestReconnect 重连同样收到实体与广播 → exit 0，logic/gate 日志无错误\n- `dotnet run --project abelkhan/tests/ProtocolSmoke` → 通过 189 项，失败 0 项",
+          "commitSubject": "修正真实多进程链路问题并端到端验证",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/core/TcpAcceptService.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/core/TcpConnectService.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/core/WebSocketAcceptService.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/gate/HubMsgHandle.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/gate/MainClass.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/ConsulServiceWatcher.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/MainClass.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Service.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/hub/Session/SessionCoordinator.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FullStackTest/.gitignore"
+            },
+            {
+              "kind": "change",
+              "path": "README.md"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "g_8cccffad9762",
       "title": "顶号与迁移",
       "todos": [
         {
@@ -143,7 +250,7 @@
       ]
     },
     {
-      "id": "g_2b65e23812c5",
+      "id": "g_e30d8f0cc930",
       "title": "实现任务系统（事件驱动 + 三条件 + 任务链）",
       "todos": [
         {
@@ -258,7 +365,7 @@
       ]
     },
     {
-      "id": "g_a3cd8ab62c69",
+      "id": "g_8262bdd9a4c8",
       "title": "实现联盟/帮会系统",
       "todos": [
         {
@@ -384,7 +491,7 @@
       ]
     },
     {
-      "id": "g_b4cd3670703d",
+      "id": "g_e7f7ce416659",
       "title": "实现聊天系统（频道跨 hub 扇出 + 私聊）",
       "todos": [
         {
@@ -518,7 +625,7 @@
       ]
     },
     {
-      "id": "g_180ae9fd7e7c",
+      "id": "g_e2c8d67b24f9",
       "title": "实现好友系统（离线申请/占位/跨服确认）",
       "todos": [
         {
@@ -675,7 +782,7 @@
       ]
     },
     {
-      "id": "g_49f0f298372c",
+      "id": "g_e933eda226b7",
       "title": "实现 Redis ZSET 通用排行榜（hub 侧）",
       "todos": [
         {
@@ -818,7 +925,7 @@
       ]
     },
     {
-      "id": "g_6b5e921dd6d3",
+      "id": "g_4f75477874f5",
       "title": "排行榜重置改为走 admin",
       "todos": [
         {
@@ -879,7 +986,125 @@
           "commitSubject": "更新排行榜文档：重置改走 admin"
         }
       ]
+    },
+    {
+      "id": "g_dce76eb9c55a",
+      "title": "生成 stride 侧客户端逻辑",
+      "todos": [
+        {
+          "id": "t_e1495269ec79",
+          "title": "新建引擎无关的 Abelkhan.Stride.Client 工程",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-17T09:44:53.354Z",
+          "updatedAt": "2026-12-17T09:45:36.011Z",
+          "note": "options/GamePlayer/GameClientService/AbelkhanGameClient/Cli 参数解析；登录 argv=UTF8 userId、ClientInfo BSON 解析、协议冒烟（频道/发言广播/任务/好友/背包/邮件）",
+          "summary": "新增 `stride/Abelkhan.Stride.Client`（net10.0 类库，引用 `client` 与 `MongoDB.Bson 3.11.2`，无 Stride 依赖），把客户端逻辑从 Stride.Game 里抽成可复用的引擎无关层：\n\n- `AbelkhanClientOptions`：默认值对齐全栈测试服（`wss://127.0.0.1:9102/`、`ServiceName=\"logic\"`、`UserId=\"u1\"`、自签证书跳过校验）；`LoginArgv` = 显式 `Argv` 否则 UTF-8 的 `UserId`（服务端登录约定）。\n- `GamePlayer : client.Player`：`OnCreate`/`OnRefresh` 用 `BsonSerializer.Deserialize<BsonDocument>` 解析服务端 `ClientInfo`（UserId/Nickname/Level），写回 `Player.UserId`（断线自动重连时 Client 用它发 `ClientRequestReconnect`）；`Created`/`Refreshed` 事件；好友/聊天/帮会/任务通知转日志（沿用原 SamplePlayer 的事件订阅）。\n- `GameClientService : client.Service`：`CreatePlayerEntity` → `GamePlayer`，创建时挂 `Created` 订阅。\n- `AbelkhanGameClient`：封装 `client.Client` —— `ConnectAsync(reconnect bool)`（首连 `ClientRequestService`；`reconnect=true` 带 `UserId` 发 `ClientRequestReconnect`）、`WaitPlayerAsync`、`AfterLoginAsync`（频道/任务/好友/背包/邮件 五项 `ProtocolCheck`）、`ChatRoundTripAsync`（先订阅 `ChatMessage` 再发言，等广播超时算失败）、`SendChatAsync`/`SendPrivateAsync`、`CloseAsync`；`Status` 日志在给了 `postToMainThread` 时排到主线程再触发。\n- `AbelkhanClientCli.FromArgsAndEnv`：Windows 启动器与 Headless 共用的 `--wss/--service/--user/--channel/--autochat` 或 `ABLEKHAN_*` 解析。",
+          "verification": "dotnet build stride/Abelkhan.Stride.Client/Abelkhan.Stride.Client.csproj → 0 错误",
+          "commitSubject": "抽出引擎无关的 stride 客户端逻辑工程 Abelkhan.Stride.Client",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Client/Abelkhan.Stride.Client.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Client/AbelkhanClientCli.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Client/AbelkhanClientOptions.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Client/AbelkhanGameClient.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Client/GameClientService.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Client/GamePlayer.cs"
+            }
+          ]
+        },
+        {
+          "id": "t_c331f76ab467",
+          "title": "Stride.Game 与 Windows 启动器接入新客户端逻辑",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-17T09:44:53.356Z",
+          "updatedAt": "2026-12-17T09:46:43.723Z",
+          "note": "AbelkhanClientSystem 改用 AbelkhanGameClient；删掉搬走的 SamplePlayer；默认 wss://127.0.0.1:9102/ service=logic user=u1",
+          "summary": "Stride 接入层切到新的引擎无关客户端逻辑：\n\n- `Abelkhan.Stride.Game/Net/AbelkhanClientSystem.cs` 改用 `AbelkhanGameClient(options, dispatcher.Post)`（不再自己拼 ClientConfig）；连接 → 等玩家 → `AfterLoginAsync`（频道/任务/好友/背包/邮件）全走共享库；覆盖层/空格发言/T 私聊保持；`Status` 由库排到主线程后回调。\n- 删除 `Abelkhan.Stride.Game/SamplePlayer.cs`（已搬进 Abelkhan.Stride.Client 的 `GamePlayer`/`GameClientService`）。\n- `Abelkhan.Stride.Game.csproj` 改为引用 `Abelkhan.Stride.Client`（取代直接引用 `client`）。\n- `Abelkhan.Stride.Windows/Program.cs` 改用 `AbelkhanClientCli.FromArgsAndEnv`（默认 `wss://127.0.0.1:9102/` / `logic` / `u1`）。\n- `stride/Abelkhan.Stride.slnx` 加入新工程；`stride/README.md` 更新目录、登录约定、跑法与验证状态。",
+          "verification": "dotnet build stride/Abelkhan.Stride.slnx → 0 错误（仅有既有 Stride 着色器与 NuGet 漏洞提示警告）",
+          "commitSubject": "Stride 接入层改用 Abelkhan.Stride.Client 共享客户端逻辑",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Game/Abelkhan.Stride.Game.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Game/AbelkhanGame.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Game/Net/AbelkhanClientSystem.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Game/SamplePlayer.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Headless/Abelkhan.Stride.Headless.csproj"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Headless/Program.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.slnx"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Windows/Program.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/README.md"
+            }
+          ]
+        },
+        {
+          "id": "t_4ba6c9a8667b",
+          "title": "新增 stride/Abelkhan.Stride.Headless 无显示客户端",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-17T09:44:53.358Z",
+          "updatedAt": "2026-12-17T09:47:31.639Z",
+          "note": "同参数/Env 入口，跑 login + smoke + reconnect + smoke，断言失败返回非 0；更新 stride README 与 slnx",
+          "summary": "新增 `stride/Abelkhan.Stride.Headless`（net10.0 控制台 Exe，引用 `Abelkhan.Stride.Client`），无显示环境（CI/沙箱）也能跑同一套 stride 客户端逻辑：\n\n- `Program.cs`：用 `AbelkhanClientCli.FromArgsAndEnv(args)` 取参数（与 Windows 启动器同参数/`ABLEKHAN_*` 环境变量、默认指向 FullStackTest 服务端）→ 第一次正常登录（`ClientRequestService`，argv=UTF8 userId）→ `AfterLoginAsync`（频道/任务/好友/背包/邮件）+ `ChatRoundTripAsync` → `Task.Delay(3200)` 避世界频道冷却 → 第二次 `ConnectAsync(reconnect: true)`（`ClientRequestReconnect` 接回同一玩家实体）→ 再来一轮；任何 `ProtocolCheck` 失败或异常退出码非 0，成功打印 `[headless] PASS`。\n- 加入 `stride/Abelkhan.Stride.slnx`；`stride/README.md` 增补目录结构、登录约定、Headless 跑法与验证状态。",
+          "verification": "dotnet build stride/Abelkhan.Stride.slnx → 0 错误（Headless 与 Client 工程一起编译）",
+          "commitSubject": "新增无显示环境的 stride headless 客户端"
+        },
+        {
+          "id": "t_2f458d1524bd",
+          "title": "构建 stride 解决方案并对 FullStackTest 跑通端到端冒烟",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-17T09:44:53.359Z",
+          "updatedAt": "2026-12-17T09:47:37.582Z",
+          "note": "dotnet build stride/Abelkhan.Stride.slnx → 起 FullStackTest 服务端 → dotnet run --project stride/Abelkhan.Stride.Headless → PASS；服务端日志无错误",
+          "summary": "端到端跑通 stride 客户端 → FullStackTest 服务端，并顺带修掉测试中看到的日志噪音：\n\n- 从零 `start-server.ps1`（构建 gate+Logic、生成 `certs\\gate.pfx`、起 consul/redis 6380/gate/logic、等 healthy + consul passing + hub 回连 9100）→ 运行 `stride/Abelkhan.Stride.Headless`：\n  - login 会话：ClientRequestService 登录拿到 `player-u1`（`[登录] 玩家就绪 ... nickname=u1 level=1`，ClientInfo BSON 解析正常）→ 频道/任务/好友/背包/邮件 5 项 `ok` → 世界频道发言并收到广播 → 关闭\n  - reconnect 会话：ClientRequestReconnect 接回同一实体 `player-u1`（服务端复用活玩家，不重新 CreateEntity）→ 5 项 `ok` → 发言广播 → `[headless] PASS`，退出码 0\n- `core/WebSocketAcceptService.cs`：`HandleWebSocketAsync` 的 `ReceiveAsync` 增加 try/catch（`Close` 帧直接 break），客户端 Abort/断网不再把 WebSocketException 冒到 Kestrel 请求委托里刷 `fail: Kestrel` 未处理异常日志（之前 gate.out.log 每个连接断开一条）。\n- 清理了临时探针 scratch 与运行生成的 logs/certs。",
+          "verification": "- `powershell -File abelkhan\\tests\\FullStackTest\\scripts\\start-server.ps1` → exit 0\n- `dotnet run --project stride/Abelkhan.Stride.Headless` → `[headless] PASS`，exit 0（login + reconnect 两轮各 5 项协议 ok + 频道广播 ok）\n- `grep -c \"fail: Microsoft.AspNetCore.Server.Kestrel\" gate.out.log` → 0；logic 日志无 err 行\n- `dotnet build stride/Abelkhan.Stride.slnx` → 0 错误",
+          "commitSubject": "跑通 stride headless 端到端冒烟并收敛 WS 断开日志"
+        }
+      ]
     }
   ],
-  "summary": "## Summary\n\n本轮计划完成了**顶号（登录挤占）与玩家实体跨 hub 迁移**，并修好了它们依赖的两个前置缺陷：登录入口断链（`_gateWaitQueue` 从未播种，`OnRequestService` 生产路径永不触发）和 `Actor` 队列无人 drain（`PostTask` 入队后永不执行，客户端请求会被静默丢弃）。\n\n顶号与迁移共用一条 Redis 会话归属记录 `session:{userId} = {hub,gate,conn,entity,seq}`（单条 Lua 原子 claim，seq 兼作迁移围栏）和同一条 hub→hub 命令通道 `hub_hub_{hubId}_mq`。迁移按六阶段执行：切割（buffer + actor fence）→ 落地（Save）→ 重建（`LoadOfflinePlayerAsync` + 重挂协议 + replay buffer）→ 转尾（墓碑转发）→ 接管（墓碑静默后 re-point gate）→ 收尾；**gate re-point 放在最后**以保证客户端请求不乱序，墓碑转发保证窗口内请求不丢。\n\n编排逻辑抽成可注入的 `SessionCoordinator`，使 harness 能用同一份 Redis 起两个 hub 节点真测跨 hub 顶号与迁移。\n\n## Changes\n\n- **P0**：gate accept 登录推送统一到 `entity_{serviceName}_server_mq`；hub 启动播种服务队列 + 新建实体入轮转（`EnqueueMqRotation`）。\n- **新增** `abelkhan/hub/Session/`：`SessionRegistry`（Lua claim/refresh/release）、`SessionCoordinator`（顶号 + 迁移 + hub 级命令分发 + 墓碑转发）、`MigrationModels`、`BufferedClientMsg`。\n- **hub_hub.proto** 新增 5 个 hub 级消息（`HubSessionReplaced` / `HubMigrateRequest` / `HubMigrateForward` / `HubMigrateQuiet` / `HubMigrateResult`）；`Consts` 补对应方法名。\n- **BaseEntity**：迁移切割缓冲（`BeginMigrationBuffering` / `TakeMigrationBuffer` / `OnDoMsg` 入口缓冲判断）；`RegisterHubNotify` 改幂等。\n- **Service**：`RegisterPlayerProtocols`（登录与迁移共用）、`AttachMigratedPlayerAsync`、`RebindAsync` / `AttachClientOnly` / `DiscardAsync` / `DetachPlayerAsync`、`PeekUserId` 与三个生命周期钩子；`Player.Save` 改 virtual。\n- **MainClass**：委托 `SessionCoordinator`，暴露 `MigrateAsync(userId, targetHubId, options)`。\n- **测试**：ProtocolSmoke harness 重写为双 hub 节点（MiniGate 按 entityId 记归属，等价 gate 的 RegisterNetwork 切换）；新增顶号 12 项 + 迁移 13 项 + Actor 自调度 6 项断言。\n- **文档**：`docs/session-migration.md`。\n\n实现中修掉的三个真实缺陷：`RebindAsync` 误抄 `(key,old)=>old` 导致重绑静默 no-op；`HubSessionReplaced` 的 EntityId 留空被 hub 级分发吞掉；迁移重建漏挂协议导致全部请求 `method not exist`。三处均由新测试抓出。\n\n## Testing\n\n- `dotnet build abelkhan/abelkhan.sln` → 0 错误；Stride 解决方案 → 0 错误\n- `ProtocolSmoke` → 通过 189 项，失败 0 项（含顶号 12、迁移 13、Actor 6、监控 14、邮件 14）\n- 回归：InventorySmoke 62 / QuestSmoke 44 / GuildSmoke 68 / ChatSmoke 26 / FriendSmoke 39 / LeaderboardSmoke 16 / ShopSmoke 57 全通过\n\n## 已知边界\n\n- 迁移窗口（约 grace + 传输，秒级）内客户端请求延迟变高但不失败；buffer 超 512 条或整体超 10s 会失败回滚（不丢请求）。\n- `LoadOfflinePlayerAsync` 未实现（返回 null）时迁移返回 `not_found` 并回滚。\n- 未做：自动负载均衡 / 热点疏散、跨 Redis 前缀迁移。"
+  "summary": "## Summary\n\n在 abelkhan 框架上补齐了可端到端运行的多进程全栈测试工程：真实拉起 **consul + redis + gate + logic(hub)** 四个进程，客户端经 wss 连 gate；**服务端 logic 与客户端逻辑都在仓库里**（服务端 `abelkhan/tests/FullStackTest`，客户端 `stride/`）。服务端部分沿途修掉一批「只有跑真进程才会暴露」的框架缺陷（gate 健康检查、consul 发现、WebSocket 生命周期、TCP 读循环重放、登录/重连竞态、顶号消息路由）；客户端部分把逻辑抽成引擎无关的 `Abelkhan.Stride.Client`，Stride 工程与无显示环境的 Headless 客户端共用，并用 Headless 对真服务端跑通端到端冒烟。\n\n关键决定：测试 logic 不接 Mongo（`GamePlayer.Save()` 写进程内快照）；登录身份来自 `ClientRequestService`/`ClientRequestReconnect` 的 argv（UTF-8 userId），gate accept 自动推的空 argv `EnterService` 请求被 logic 忽略，避免重复建实体；测试 redis 用 6380 避开本机其它实例；各进程 cwd 分开到 `logs/<name>`，避免 `core.Log` 的 `log.txt` 争用；客户端 `GamePlayer.OnCreate` 解析服务端 `ClientInfo`（BSON：UserId/Nickname/Level），把 `Player.UserId` 写回以支持断线自动重连。\n\n## Changes\n\n- 服务端测试工程 `abelkhan/tests/FullStackTest/`：`Logic/`（Exe，`Program`/`GameService`/`GamePlayer`）、`config/{gate,hub}.json`、`config/redis.conf`、`scripts/start-server.ps1`（构建→生成自签 pfx→起 4 进程→等 healthy/consul passing/hub 回连 gate 9100）、`scripts/stop-server.ps1`、`README.md`、`.gitignore`；`Logic` 加入 `abelkhan.sln`。\n- 客户端 `stride/`：新增引擎无关类库 `Abelkhan.Stride.Client`（`AbelkhanClientOptions`、`AbelkhanClientCli`、`GamePlayer`、`GameClientService`、`AbelkhanGameClient`，引用 `client` + `MongoDB.Bson 3.11.2`）；`Abelkhan.Stride.Game` 的 `AbelkhanClientSystem` 改用 `AbelkhanGameClient` 并删除搬走的 `SamplePlayer.cs`；`Abelkhan.Stride.Windows` 改用共享参数解析、默认指向 FullStackTest（wss 9102 / logic / u1）；新增 `Abelkhan.Stride.Headless`（无显示环境跑 login → 协议冒烟 → reconnect → 协议冒烟，失败退出码非 0）；`Abelkhan.Stride.slnx` 与 `stride/README.md` 同步更新。\n- hub 框架扩展：`MainClass` 暴露 `Clients/Gates/Entities/Redis`；`Service` 新增 `RegisterEntityHook`/`NotifyPlayerOnlineAsync`，`EchoQueryServiceEntity` 改为「登记实体 → 上线同步 → 下发 CreatePlayerEntity」，`RebindAsync` 用迁移缓冲保护在线同步窗口；`GateMsgMqHandle.OnReconnect` 带 argv 且 `MainClass.OnReconnect` 走 `SessionCoordinator.OnLoginAsync(..., userIdOverride)`；`OnDisconnect` 忽略过期 connId 的下线通知；`ConsulServiceWatcher` 改 2s 重查。\n- gate 修复：主循环补 `ServiceHealth.OnLoop()`；`HubGeneralMsgHandle` 在 CreatePlayerEntity/KickOffClient 时清掉同 userId 旧连接的 UserId。\n- core 修复：`WebSocketAcceptService` 的请求委托 `await i.T` 且 `HandleWebSocketAsync` 接住 `ReceiveAsync` 的断开异常（`Close` 帧直接 break）；`TcpAcceptService`/`TcpConnectService` 的 `PipeReader.AdvanceTo(buffer.End)`。\n- 文档：根 `README.md` 测试表加 `FullStackTest` 行与启停命令；`stride/README.md` 更新目录/登录约定/跑法/验证状态。\n- 后续（未做）：多 logic 节点 / 顶号 / 迁移的端到端脚本；让 Stride Windows 进程在真实桌面上验证（无显示沙箱受限）。\n\n## Testing\n\n- `dotnet build abelkhan/abelkhan.sln` → 0 错误；`dotnet build stride/Abelkhan.Stride.slnx` → 0 错误\n- 从零 `scripts\\start-server.ps1`（构建 gate+Logic、生成 `certs\\gate.pfx`、起 consul/redis 6380/gate/logic）→ exit 0；consul 中 gate/logic 均 passing，hub 日志 `[New Server Registered] ServiceName:gate`，9100 有 ESTABLISHED 连接\n- `dotnet run --project stride/Abelkhan.Stride.Headless` 对 FullStackTest 服务端 → `[headless] PASS`（exit 0）：login（ClientRequestService）拿到 `player-u1`、频道/任务/好友/背包/邮件 5 项协议 ok、世界频道发言并收到广播；reconnect（ClientRequestReconnect）接回同一实体后再 5 项 ok + 广播 ok\n- 服务端日志：gate 无 `fail: Kestrel` 未处理异常、logic 无 err 行\n- `dotnet run --project abelkhan/tests/ProtocolSmoke` → 通过 189 项，失败 0 项"
 }

@@ -610,6 +610,7 @@ public class MainClass
 
             foreach (var service in _services.Values)
             {
+                service.RegisterEntityHook ??= _session!.RegisterEntity;
                 service.GlobalMailBox = _serviceMailBox;
                 service.Shop = _shopStore;
                 service.Leaderboard = _leaderboardStore;
@@ -681,6 +682,15 @@ public class MainClass
                     var guild = _guildService;
                     var quest = _questService;
                     if (string.IsNullOrEmpty(disconnect.UserId))
+                    {
+                        return;
+                    }
+
+                    // 旧连接迟到的下线通知不能把已经重连（或顶号）到新连接的人当成下线：
+                    // clients 里该 userId 的 connId 已经换成新的，就把这条过期事件丢掉
+                    if (_clients.TryGetValue(disconnect.UserId, out var current) &&
+                        !string.IsNullOrEmpty(disconnect.ConnId) &&
+                        current.ConnId != disconnect.ConnId)
                     {
                         return;
                     }

@@ -119,7 +119,13 @@ public sealed class SessionCoordinator
     /// <summary>登记实体到本 hub 的各张表（创建 / 迁移重建共用）。</summary>
     public void RegisterEntity(Player player)
     {
-        _entities.TryAdd(player.EntityId, player);
+        // 幂等：登录时 Service 建实体后已通过 RegisterEntityHook 提前登记过（发 CreatePlayerEntity 之前）
+        if (!_entities.TryAdd(player.EntityId, player))
+        {
+            _entityIdByUser[player.UserId] = player.EntityId;
+            return;
+        }
+
         _globalEvent?.OnEntityCreate(player);
         _enqueueMq(player.EntityId);
         _entityIdByUser[player.UserId] = player.EntityId;

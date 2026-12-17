@@ -19,8 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- 帧客户端 SDK：协议封装 + 报文分发都在这里 -->
-    <ProjectReference Include="..\..\client\client.csproj" />
+    <!-- 引擎无关的客户端逻辑：协议封装、登录/重连、GamePlayer（内部引用 client SDK） -->
+    <ProjectReference Include="..\Abelkhan.Stride.Client\Abelkhan.Stride.Client.csproj" />
   </ItemGroup>
 
   <ItemGroup>

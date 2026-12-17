@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <RootNamespace>Abelkhan.Stride.Client</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <!-- ClientInfo 是服务端 BsonDocument 序列化出来的（hub.BaseEntity.CreateRemotePlayer 的 ToBson） -->
+        <PackageReference Include="MongoDB.Bson" Version="3.11.2" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\..\client\client.csproj" />
+    </ItemGroup>
+
+</Project>

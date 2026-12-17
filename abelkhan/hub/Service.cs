@@ -71,6 +71,13 @@ public abstract class Service(ConcurrentDictionary<string, Client> clients)
     /// </summary>
     public IGuildTaskCatalog GuildTaskCatalog { get; set; } = global::guild.GuildTaskCatalog.Empty;
 
+    /// <summary>
+    /// MainClass 启动时注入：把刚建好的玩家实体登记进 hub 的实体表（<c>SessionCoordinator.RegisterEntity</c>）。
+    /// 必须在发 CreatePlayerEntity 之前调用：客户端拿到实体后可能立刻发请求，
+    /// 那时 hub 的 _entities 里必须已经有它，否则请求会因 Entity not found 被丢掉。
+    /// </summary>
+    public Action<Player>? RegisterEntityHook { get; set; }
+
     /// <summary>物品配置表；创建出的玩家会继承该配置。为 null 时允许任意 item_id。</summary>
     public IItemCatalog? ItemCatalog { get; set; }
 
@@ -200,9 +207,57 @@ public abstract class Service(ConcurrentDictionary<string, Client> clients)
         RegisterPlayerProtocols(player);
         var cli = clients.AddOrUpdate(player.UserId, key => new Client(player.UserId, gateName, cliConnId), (key, old) => old);
         _playersByUser[player.UserId] = player;
+        // 先登记再下发 CreatePlayerEntity，避免客户端/服务端竞态（见 RegisterEntityHook 注释）
+        RegisterEntityHook?.Invoke(player);
+        // 子系统在线状态（chat/friend/guild/quest 的本地索引）要先就绪再下发 CreatePlayerEntity：
+        // 客户端拿到实体后可能立刻发请求（例如聊天），那时在线索引必须已经建好。
+        // 这里推的通知走 Redis mq，gate 收到 CreatePlayerEntity 之后才会投递，顺序仍是实体先到。
+        await NotifyPlayerOnlineAsync(player);
         await player.CreateRemotePlayer(cli);
         await _group.CreateRemotePlayer(player);
 
+        return player;
+    }
+
+    /// <summary>
+    /// 给玩家实体挂上全部客户端协议处理。登录与迁移重建共用 ——
+    /// 迁移从存档建出的实体如果漏了这一步，所有客户端请求都会 "method not exist"。
+    /// </summary>
+    public void RegisterPlayerProtocols(Player player)
+    {
+        // 给玩家实体挂上「客户端请求领取邮件」协议的处理
+        player.RegisterMailRequest(this);
+        // 商城：氪金商品购买、玩家寄拍、限时拍卖
+        player.RegisterShopRequests(this);
+        // 排行榜：打榜 / 拉榜区间 / 查名次 / 重置
+        player.RegisterLeaderboardRequests(this);
+        // 好友：申请 / 同意 / 拒绝 / 删除 / 列表
+        player.RegisterFriendRequests(this);
+        // 聊天：频道列表 / 发言 / 历史 / 私聊
+        player.RegisterChatRequests(this);
+        // 帮会：创建 / 成员 / 职位 / 任务
+        player.RegisterGuildRequests(this);
+        // 任务：列表 / 接取 / 提交完成
+        player.RegisterQuestRequests(this);
+    }
+
+    /// <summary>
+    /// 迁移重建后的接入：注册协议 + 跑各子系统的上线同步（好友镜像 / 聊天作用域 / 帮会 / 任务触发）。
+    /// 注意不发 CreatePlayerEntity —— gate re-point 由 coordinator 在墓碑静默后统一做。
+    /// </summary>
+    public async Task AttachMigratedPlayerAsync(Player player)
+    {
+        RegisterPlayerProtocols(player);
+        await NotifyPlayerOnlineAsync(player);
+    }
+
+    /// <summary>
+    /// 玩家上线同步：好友待处理申请 / 帮会 / 任务触发 / 聊天作用域。
+    /// 新建实体（<see cref="EchoQueryServiceEntity"/>）、重连复用（<see cref="RebindAsync"/>）与迁移重建
+    /// 都要跑一遍 —— 断线时这些子系统会清理在线索引，重连不补回来的话聊天广播之类的功能会收不到。
+    /// </summary>
+    public async Task NotifyPlayerOnlineAsync(Player player)
+    {
         // 上线事件：刷新路由、推待处理好友申请、通知在线好友
         if (Friend != null)
         {
@@ -254,59 +309,6 @@ public abstract class Service(ConcurrentDictionary<string, Client> clients)
                 Log.Error($"chat online user:{player.UserId} err:{ex}");
             }
         }
-
-        return player;
-    }
-
-    /// <summary>
-    /// 给玩家实体挂上全部客户端协议处理。登录与迁移重建共用 ——
-    /// 迁移从存档建出的实体如果漏了这一步，所有客户端请求都会 "method not exist"。
-    /// </summary>
-    public void RegisterPlayerProtocols(Player player)
-    {
-        // 给玩家实体挂上「客户端请求领取邮件」协议的处理
-        player.RegisterMailRequest(this);
-        // 商城：氪金商品购买、玩家寄拍、限时拍卖
-        player.RegisterShopRequests(this);
-        // 排行榜：打榜 / 拉榜区间 / 查名次 / 重置
-        player.RegisterLeaderboardRequests(this);
-        // 好友：申请 / 同意 / 拒绝 / 删除 / 列表
-        player.RegisterFriendRequests(this);
-        // 聊天：频道列表 / 发言 / 历史 / 私聊
-        player.RegisterChatRequests(this);
-        // 帮会：创建 / 成员 / 职位 / 任务
-        player.RegisterGuildRequests(this);
-        // 任务：列表 / 接取 / 提交完成
-        player.RegisterQuestRequests(this);
-    }
-
-    /// <summary>
-    /// 迁移重建后的接入：注册协议 + 跑各子系统的上线同步（好友镜像 / 聊天作用域 / 帮会 / 任务触发）。
-    /// 注意不发 CreatePlayerEntity —— gate re-point 由 coordinator 在墓碑静默后统一做。
-    /// </summary>
-    public async Task AttachMigratedPlayerAsync(Player player)
-    {
-        RegisterPlayerProtocols(player);
-
-        if (Friend != null)
-        {
-            await Friend.OnOnlineAsync(player);
-        }
-
-        if (Guild != null)
-        {
-            await Guild.OnOnlineAsync(player);
-        }
-
-        if (Chat != null)
-        {
-            await Chat.OnOnlineAsync(player);
-        }
-
-        if (Quest != null)
-        {
-            await Quest.OnOnlineAsync(player);
-        }
     }
 
 
@@ -328,7 +330,23 @@ public abstract class Service(ConcurrentDictionary<string, Client> clients)
         var cli = clients.AddOrUpdate(player.UserId, key => new Client(player.UserId, gateName, connId),
             (key, old) => new Client(player.UserId, gateName, connId));
         _playersByUser[player.UserId] = player;
-        await player.CreateRemotePlayer(cli);
+        // 重连复用：断线时 chat/friend/guild/quest 的在线索引被清掉了，要重新补回来。
+        // 先下发 CreatePlayerEntity，期间客户端发来的请求先缓冲（复用迁移缓冲），
+        // 等在线同步跑完再回放 —— 否则客户端第一个请求会撞上「实体已下发但索引还没建好」的竞态。
+        player.BeginMigrationBuffering();
+        try
+        {
+            await player.CreateRemotePlayer(cli);
+            await NotifyPlayerOnlineAsync(player);
+        }
+        finally
+        {
+            player.AbortMigrationBuffering();
+            foreach (var b in player.TakeMigrationBuffer())
+            {
+                player.PostTask(() => player.OnDoMsg(b.ConnId, b.MsgId, null, b.Method, b.Content));
+            }
+        }
     }
 
     /// <summary>丢弃一个刚创建但决定不用的玩家（顶号复用旧对象时）：只撤 group 与索引。</summary>

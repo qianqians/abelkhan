@@ -1,0 +1,46 @@
+{
+  "HubId": "logic-1",
+  "ServiceName": "logic",
+  "Ip": "127.0.0.1",
+  "Port": 0,
+  "PortHealth": 9201,
+  "ConsulUrl": "http://127.0.0.1:8500",
+  "RedisUrl": "127.0.0.1:6380",
+  "RedisPwd": "",
+  "Shop": {
+    "KeyPrefix": "fullstack:",
+    "CurrencyItemId": "diamond",
+    "MarketCurrencyItemId": "gold"
+  },
+  "Leaderboard": {
+    "KeyPrefix": "fullstack:",
+    "MaxEntries": 1000,
+    "RangePageLimit": 100
+  },
+  "Friend": {
+    "KeyPrefix": "fullstack:",
+    "MaxFriends": 50,
+    "PresenceTtlMs": 15000
+  },
+  "Chat": {
+    "KeyPrefix": "fullstack:",
+    "ZoneId": "zone-1",
+    "ServerId": "server-1"
+  },
+  "Guild": {
+    "KeyPrefix": "fullstack:",
+    "MaxMembers": 50,
+    "DefaultTaskIds": [ "guild-daily" ]
+  },
+  "Quest": {
+    "KeyPrefix": "fullstack:",
+    "AutoCompleteWhenReady": true
+  },
+  "Monitoring": {
+    "Enabled": true,
+    "ServiceName": "fullstack-logic",
+    "NodeId": "logic-1",
+    "PrometheusPort": 0,
+    "SlowLogThresholdMs": 500
+  }
+}

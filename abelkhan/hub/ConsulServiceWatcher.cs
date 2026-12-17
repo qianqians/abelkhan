@@ -18,7 +18,10 @@ public class ConsulServiceWatcher(IConsulClient consulClient)
                 var queryOptions = new QueryOptions
                 {
                     WaitIndex = _catalogLastIndex,
-                    WaitTime = TimeSpan.FromMinutes(5)
+                    // 不能等 5 分钟：服务注册进 catalog 时健康检查可能还是 critical（passingOnly 查不到），
+                    // 健康状态转 passing 不会推进 Catalog 的 index，长轮询不醒就永远发现不了它。
+                    // 短等待周期重查，保证健康检查一通过就能连上 gate。
+                    WaitTime = TimeSpan.FromSeconds(2)
                 };
 
                 var catalogResult = await consulClient.Catalog.Services(queryOptions, stoppingToken);

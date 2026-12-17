@@ -1,0 +1,26 @@
+{
+  "GateId": "gate-1",
+  "RedisUrl": "127.0.0.1:6380",
+  "RedisPwd": "",
+  "Ip": "127.0.0.1",
+  "PortInternal": 9100,
+  "PortExternal": 9102,
+  "PortHealth": 9103,
+  "Pfx": "../../certs/gate.pfx",
+  "PfxPassword": "fullstack",
+  "ConsulUrl": "http://127.0.0.1:8500",
+  "EnterService": "logic",
+  "MinVersion": 0,
+  "MaxVersion": 0,
+  "Friend": {
+    "KeyPrefix": "fullstack:",
+    "PresenceTtlMs": 15000
+  },
+  "Monitoring": {
+    "Enabled": true,
+    "ServiceName": "fullstack-gate",
+    "NodeId": "gate-1",
+    "PrometheusPort": 0,
+    "SlowLogThresholdMs": 500
+  }
+}

@@ -558,6 +558,8 @@ class MainClass
             _timer.AddTickTime(3000, TickClients);
             while (_isRun)
             {
+                // /health 靠主循环心跳判断进程是不是卡死：每轮都要续一下（hub 的循环里也有）
+                ServiceHealth.OnLoop();
                 var begin = TimerService.Tick;
                 _timer.Poll();
                 var detail = TimerService.Tick - begin;

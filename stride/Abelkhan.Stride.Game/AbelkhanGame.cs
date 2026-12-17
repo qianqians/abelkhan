@@ -1,3 +1,4 @@
+using Abelkhan.Stride.Client;
 using Abelkhan.Stride.Net;
 using Stride.Engine;
 
@@ -8,7 +9,7 @@ namespace Abelkhan.Stride;
 ///
 /// 职责只有三件事：
 ///   1. 主线程装 <see cref="MainThreadDispatcher"/> 作为 SynchronizationContext；
-///   2. 注册 <see cref="AbelkhanClientSystem"/>；
+///   2. 注册 <see cref="AbelkhanClientSystem"/>（内部用 <see cref="AbelkhanGameClient"/>）；
 ///   3. 退出时关掉连接。
 /// </summary>
 public sealed class AbelkhanGame : Game
