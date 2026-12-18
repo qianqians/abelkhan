@@ -74,16 +74,31 @@ powershell -ExecutionPolicy Bypass -File abelkhan\tests\FullStackTest\scripts\st
 # 2) 构建
 dotnet build stride/Abelkhan.Stride.slnx
 
-# 3a) 无显示环境（CI / 沙箱）：同一套客户端逻辑，登录 → 协议冒烟 → 重连 → 协议冒烟，失败退出码非 0
+# 3a) 无显示环境（CI / 沙箱）：同一套客户端逻辑，失败退出码非 0
+#     --scenario=smoke（默认）| takeover-same | takeover-cross | migrate | all
 dotnet run --project stride/Abelkhan.Stride.Headless -- --user=u1 --channel=world
+dotnet run --project stride/Abelkhan.Stride.Headless -- --scenario=all      # 顶号/迁移全场景（需要双 logic 节点）
 
 # 3b) Windows（Stride）
 stride/Bin/Windows/Debug/Abelkhan.Stride.Windows.exe \
     --wss=wss://127.0.0.1:9102/ --service=logic --user=u1 --channel=world --autochat=8
 ```
 
-也支持环境变量：`ABLEKHAN_WSS` / `ABLEKHAN_SERVICE` / `ABLEKHAN_USER` / `ABLEKHAN_CHANNEL` / `ABLEKHAN_AUTOCHAT`。
-不带参数时默认就是 `wss://127.0.0.1:9102/` / `logic` / `u1` / `world`。
+也支持环境变量：`ABLEKHAN_WSS` / `ABLEKHAN_SERVICE` / `ABLEKHAN_SERVICE2` / `ABLEKHAN_HUB1` / `ABLEKHAN_HUB2` /
+`ABLEKHAN_USER` / `ABLEKHAN_CHANNEL` / `ABLEKHAN_AUTOCHAT` / `ABLEKHAN_SCENARIO`。
+不带参数时默认就是 `wss://127.0.0.1:9102/` / `logic` / `logic2` / `logic-1` / `logic-2` / `u1` / `world`。
+
+Headless 场景（`--scenario=`）：
+
+| 场景 | 内容 |
+|---|---|
+| `smoke`（默认） | 登录（`ClientRequestService`）→ 频道/任务/好友/背包/邮件五项协议 → 发言广播 → `ClientRequestReconnect` 重连 → 再来一遍 |
+| `takeover-same` | 同一账号两次登录都走 `logic`（hub-1）：旧客户端收到 `KickOff`，新客户端复用同一实体、`level` 保留 |
+| `takeover-cross` | 先在 `logic`（hub-1）登录并 `set_level 7`，再用 `logic2`（hub-2）登录：旧客户端被跨 hub 顶号踢下线，新 hub 从 Redis 存档读到 `level=7` |
+| `migrate` | 在 hub-1 登录并 `set_level 42` → `fullstack_test_migrate` 迁到 `logic-2` → 等 gate re-point 的实体刷新（`GamePlayer.Refreshed`）→ `who_am_i` 显示 `logic-2`、`entityId` 不变、`level=42`、连接未被踢 → 发言广播正常 |
+| `all` | 依次跑上面四个场景（后三个用 `<user>-same/-cross/-mig` 独立账号避免存档/冷却互相干扰） |
+
+多节点测试协议（`proto/fullstack_test.proto`）由 `AbelkhanGameClient` 封装成 `WhoAmIAsync` / `SetLevelAsync` / `MigrateAsync`。
 
 Stride 进来之后：
 
@@ -111,8 +126,9 @@ Game.Initialize (主线程)
 ## 6. 已验证 / 未验证
 
 - ✅ `dotnet build stride/Abelkhan.Stride.slnx` —— 0 错误。
-- ✅ `Abelkhan.Stride.Headless` 对 FullStackTest 服务端跑通：登录拿到 `player-u1` → 频道/任务/好友/背包/邮件
-  五项协议冒烟 → 频道发言并收到广播 → `ClientRequestReconnect` 重连后再冒烟一遍 → `[headless] PASS`。
+- ✅ `Abelkhan.Stride.Headless` 对 FullStackTest 服务端（双 logic 节点）跑通 `--scenario=all`：
+  smoke / 同 hub 顶号 / 跨 hub 顶号 / 跨 hub 迁移 全部断言通过 → `[headless] PASS`；
+  `abelkhan/tests/FullStackTest/scripts/run-e2e.ps1` 一键起服→测试→停服 → `[e2e] PASS`。
 - ✅ 主线程桥本身的语义有自动化测试保障：`abelkhan/tests/ProtocolSmoke` 的
   「引擎接入：ClientConfig.PostToMainThread 主线程桥」一节，断言 notify 全部跑在同一个线程且保序。
 - ⚠️ 在无显示 / 无输入设备的沙箱里，Stride 会在 `DirectInput` 初始化时抛 `SharpDXException`

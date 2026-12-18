@@ -13,3 +13,4 @@ protoc --csharp_out=../abelkhan/proto  --proto_path=./  ./friend.proto
 protoc --csharp_out=../abelkhan/proto  --proto_path=./  ./chat.proto
 protoc --csharp_out=../abelkhan/proto  --proto_path=./  ./guild.proto
 protoc --csharp_out=../abelkhan/proto  --proto_path=./  ./quest.proto
+protoc --csharp_out=../abelkhan/proto  --proto_path=./  ./fullstack_test.proto

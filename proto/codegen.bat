@@ -15,5 +15,6 @@ protoc --csharp_out=../abelkhan/proto  --proto_path=../proto  ../proto/friend.pr
 protoc --csharp_out=../abelkhan/proto  --proto_path=../proto  ../proto/chat.proto
 protoc --csharp_out=../abelkhan/proto  --proto_path=../proto  ../proto/guild.proto
 protoc --csharp_out=../abelkhan/proto  --proto_path=../proto  ../proto/quest.proto
+protoc --csharp_out=../abelkhan/proto  --proto_path=../proto  ../proto/fullstack_test.proto
 
 pause

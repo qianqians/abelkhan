@@ -1104,7 +1104,135 @@
           "commitSubject": "跑通 stride headless 端到端冒烟并收敛 WS 断开日志"
         }
       ]
+    },
+    {
+      "id": "g_6dd20dff098a",
+      "title": "补多 logic 节点顶号与迁移端到端测试",
+      "todos": [
+        {
+          "id": "t_9d8ad412153f",
+          "title": "新增测试协议 proto 与 Consts（whoami/set_level/migrate）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-18T06:03:13.153Z",
+          "updatedAt": "2026-12-18T06:03:42.744Z",
+          "note": "proto/fullstack_test.proto + codegen 脚本 + abelkhan/proto/FullstackTest.cs；abelkhan/consts/Consts.FullStackTest.cs",
+          "summary": "新增测试后台协议，供多节点端到端测试查询实体所在节点、改写存档字段与触发迁移：\n\n- `proto/fullstack_test.proto`：`TestAdminWhoAmI/Result`（hub_id/entity_id/user_id/nickname/level）、`TestAdminSetLevel/Result`、`TestAdminMigrate/Result`（accepted/target_hub_id）；`proto/codegen.sh`/`.bat` 补上该文件，protoc 重新生成 `abelkhan/proto/FullstackTest.cs`。\n- `abelkhan/consts/Consts.FullStackTest.cs`：`FullstackTestWhoAmI` / `FullstackTestSetLevel` / `FullstackTestMigrate` 方法名常量。",
+          "verification": "tools/protoc 生成 abelkhan/proto/FullstackTest.cs；dotnet build abelkhan/consts + abelkhan/proto → 0 错误",
+          "commitSubject": "新增全栈测试后台协议 fullstack_test.proto 与 Consts"
+        },
+        {
+          "id": "t_1b4cca5df3fd",
+          "title": "FullStackTest Logic 支持多节点（hub2 配置 + Redis 快照 + GM 协议）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-18T06:03:15.084Z",
+          "updatedAt": "2026-12-18T06:05:16.274Z",
+          "note": "GamePlayer.Save() 同步写 Redis（迁移在 Save 后立刻请求新 hub，必须落盘）；CreateEntity/LoadOfflinePlayerAsync 从 Redis 读档；GamePlayer.RegisterTestAdminRequests（whoami/set_level/migrate，迁移排到当前 job 之后的 actor job 再 Task.Run，避免 fence 死锁）；config/hub2.json（HubId=logic-2, ServiceName=logic2, PortHealth=9202）",
+          "summary": "FullStackTest 的 logic 现在支持多节点（logic-1 / logic-2）：\n\n- 存档从进程内 `Snapshots` 改为 **Redis**（`fullstack:player:{userId}`，BSON → JSON）：`GamePlayer.Save()` 同步写（`SetStrData(...).GetAwaiter().GetResult()`，必须写完才返回——迁移在 `Save()` 之后立刻向目标 hub 发 `HubMigrateRequest`）；`GameService.CreateEntity` 同步读档、`LoadOfflinePlayerAsync` 异步读档；展示信息解析简化为直接用 userId 当昵称。\n- `GameService` 构造多收一个 `hubId`（`Program` 从 `HubConfig.HubId` 传入，默认 logic-1）；`NewPlayer()` 统一建档并在新登录与迁移重建的实体上都挂测试后台协议。\n- `GamePlayer.RegisterTestAdminRequests(main, hubId)`：`fullstack_test_who_am_i`（hub/entity/user/nickname/level）、`fullstack_test_set_level`（改 Level + `Save()` 落 Redis）、`fullstack_test_migrate`（`PostTask` 排到当前请求处理完之后再 `Task.Run(() => main.MigrateAsync(userId, target))`，避免在当前 actor job 里等 fence 造成 `fence_timeout`）。\n- 新增 `config/hub2.json`：`HubId=logic-2`、`ServiceName=logic2`、`PortHealth=9202`，其余与 hub.json 一致（共享 Redis 6380 / key 前缀 `fullstack:`）；客户端用 `ClientRequestService(\"logic2\", argv)` 定向到 logic-2。",
+          "verification": "dotnet build abelkhan/tests/FullStackTest/Logic/Logic.csproj → 0 错误",
+          "commitSubject": "FullStackTest logic 支持多节点：Redis 存档与测试后台协议",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FullStackTest/config/hub2.json"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FullStackTest/Logic/GamePlayer.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FullStackTest/Logic/GameService.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FullStackTest/Logic/Program.cs"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FullStackTest/README.md"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FullStackTest/scripts/run-e2e.ps1"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FullStackTest/scripts/start-server.ps1"
+            },
+            {
+              "kind": "change",
+              "path": "abelkhan/tests/FullStackTest/scripts/stop-server.ps1"
+            }
+          ]
+        },
+        {
+          "id": "t_7ac0ae5942b9",
+          "title": "启停脚本支持双 logic 节点并加一键 run-e2e.ps1 + 文档",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-18T06:03:15.091Z",
+          "updatedAt": "2026-12-18T06:05:17.561Z",
+          "note": "start-server.ps1 起 logic-1(hub.json) + logic-2(hub2.json)，等 9201/9202 health、consul passing(logic/logic2)、9100 两条 ESTABLISHED；stop 同时停 logic-2/1；run-e2e.ps1 起服→headless --scenario=all→停服并回传退出码",
+          "summary": "启停脚本与文档适配双 logic 节点并加一键端到端脚本：\n\n- `scripts/start-server.ps1`：把单个 logic 拆成 logic-1（`config/hub.json`，cwd `logs/logic-1`，health 9201）与 logic-2（`config/hub2.json`，cwd `logs/logic-2`，health 9202）；健康检查等待增加 logic/logic2 passing；等待 hub 回连 gate 内网口的判定由「1 条」改为「2 条 ESTABLISHED」；新增/调整日志目录与提示行。\n- `scripts/stop-server.ps1`：停止列表改为 `logic-2, logic-1, gate, redis, consul`。\n- 新增 `scripts/run-e2e.ps1`（`-NoBuild` / `-KeepServer`）：调 start-server.ps1 起服 → `dotnet run --project stride/Abelkhan.Stride.Headless -- --scenario=all` → finally 里停服 → 以 headless 退出码作为自身退出码并打印 `[e2e] PASS/FAIL`。\n- `README.md` 重写：双节点架构/端口表、服务名定向说明、一键端到端命令、Redis 存档约定、测试后台协议列表。",
+          "verification": "not verified（脚本在双节点端到端验证步骤实际执行）；文件已做 CR/编码与内容检查",
+          "commitSubject": "启停脚本支持双 logic 节点并加一键 run-e2e 脚本"
+        },
+        {
+          "id": "t_0c86deefb9ae",
+          "title": "stride 客户端补多节点测试场景",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-18T06:03:15.096Z",
+          "updatedAt": "2026-12-18T06:06:29.823Z",
+          "note": "AbelkhanGameClient 加 WhoAmIAsync/SetLevelAsync/MigrateAsync；options 加 service2/hub2；headless --scenario=smoke|takeover-same|takeover-cross|migrate|all",
+          "summary": "stride 客户端侧补齐多节点测试能力与场景：\n\n- `AbelkhanClientOptions` 增加 `SecondServiceName=\"logic2\"` / `PrimaryHubId=\"logic-1\"` / `SecondHubId=\"logic-2\"`；`AbelkhanClientCli` 解析 `--service2/--hub1/--hub2` 与 `ABLEKHAN_SERVICE2/ABLEKHAN_HUB1/ABLEKHAN_HUB2`。\n- `AbelkhanGameClient`：`ConnectAsync(reconnect, service?)` 增加可选服务名以便定向到 logic / logic2；新增测试后台协议封装 `WhoAmIAsync`（返回 `WhoAmIInfo(HubId, EntityId, UserId, Nickname, Level)`）、`SetLevelAsync`、`MigrateAsync`（发请求后最多等 1s 回包，迁移期间回包丢了也无所谓，由调用方等 Refreshed + 轮询 WhoAmI 确认）。\n- `Abelkhan.Stride.Headless` 改为 `--scenario=smoke|takeover-same|takeover-cross|migrate|all`（缺省 smoke，保持原行为）：\n  - `takeover-same`：两次登录都走 `logic` → 断言旧客户端 `Kicked`、新客户端 hub 仍 logic-1、实体复用、level=3 保留、发言广播正常；\n  - `takeover-cross`：c1 走 `logic` 并 `set_level 7` → c2 走 `logic2` → 断言 c1 被踢、c2 在 logic-2、level=7（Redis 存档读出）、发言广播正常；\n  - `migrate`：c1 走 `logic`、`set_level 42` → `MigrateAsync(logic-2)` → 等 `GamePlayer.Refreshed`（gate re-point 重发的 CreatePlayerEntity）→ 轮询 WhoAmI 到 logic-2、entityId 不变、level=42、未踢连接 → 发言广播正常；\n  - `all`：smoke 用 `--user`，其余场景用 `<user>-same/-cross/-mig` 独立账号避免存档/冷却干扰。",
+          "verification": "dotnet build stride/Abelkhan.Stride.slnx → 0 错误",
+          "commitSubject": "stride headless 增加顶号与迁移多节点测试场景",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Client/AbelkhanClientCli.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Client/AbelkhanClientOptions.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Client/AbelkhanGameClient.cs"
+            },
+            {
+              "kind": "change",
+              "path": "stride/Abelkhan.Stride.Headless/Program.cs"
+            }
+          ]
+        },
+        {
+          "id": "t_053ce4b74da8",
+          "title": "双 logic 节点端到端验证（smoke/同 hub 顶号/跨 hub 顶号/迁移）",
+          "status": "done",
+          "origin": "agent",
+          "createdAt": "2026-12-18T06:03:15.099Z",
+          "updatedAt": "2026-12-18T06:08:25.380Z",
+          "note": "run-e2e.ps1 全绿；日志无错误；清理生成物",
+          "summary": "双 logic 节点（logic-1 / logic-2）端到端验证全绿，并补齐文档：\n\n- `start-server.ps1` 起 4+1 个进程（consul / redis 6380 / gate / logic-1 health 9201 / logic-2 health 9202），consul 里 `logic`、`logic2` 均 passing，gate 内网口 9100 出现两条 hub 回连的 ESTABLISHED；\n- `stride/Abelkhan.Stride.Headless --scenario=all` 一次跑四个场景全部断言通过：\n  - smoke：登录 + 五项协议冒烟 + 发言广播 + ClientRequestReconnect 重连后再冒烟；\n  - takeover-same：两次登录都走 `logic`，c1 收到 KickOff（Kicked=true），c2 仍在 logic-1、复用同一实体 `player-u1-same`、内存状态 level=3 保留、发言广播正常；\n  - takeover-cross：c1 走 `logic` 并 set_level 7 → c2 走 `logic2`，c1 被踢，c2 落在 logic-2、实体 id 一致、level=7（logic-2 日志 `create player user:u1-cross ... level:7` 证明从 Redis 存档读档）、发言广播正常；\n  - migrate：c1 走 `logic`、set_level 42 → `fullstack_test_migrate` → 收到 gate re-point 触发的 `CreatePlayerEntity → OnRefresh`，who_am_i 显示 logic-2 / 同 entityId / level=42（logic-2 日志 `load player for migrate user:u1-mig ... level:42`）、连接未被踢、迁移后发言广播正常；logic-1 日志 `migrate user:u1-mig -> logic-2 ok:True code:ok`；\n- 服务端日志无 err / 无 Kestrel 未处理异常；\n- `scripts/run-e2e.ps1`（起服→headless --scenario=all→停服）一键通过 `[e2e] PASS`，退出码 0，停服后无残留进程；\n- 更新 `README.md`（根）、`stride/README.md`（多节点选项 / 场景表 / 测试后台协议 / 验证记录）与 `FullStackTest/README.md`；清理运行生成的 logs/certs。",
+          "verification": "- `dotnet build abelkhan/abelkhan.sln` → 0 错误\n- `dotnet build stride/Abelkhan.Stride.slnx` → 0 错误\n- `powershell -File abelkhan\\tests\\FullStackTest\\scripts\\run-e2e.ps1 -NoBuild` → `[headless] PASS`、`[e2e] PASS`，exit 0（smoke / takeover-same / takeover-cross / migrate 所有 `[check]` 全 ok）\n- 服务端日志：logic-1 / logic-2 / gate 无 `[err]`、gate.out.log Kestrel fail 计数 0\n- 清理后进程检查：仅剩本机原本的 redis-server（pid 25320），测试起的进程全部停止",
+          "commitSubject": "补齐双 logic 节点顶号与迁移端到端测试",
+          "artifacts": [
+            {
+              "kind": "change",
+              "path": "README.md"
+            },
+            {
+              "kind": "change",
+              "path": "stride/README.md"
+            }
+          ]
+        }
+      ]
     }
   ],
-  "summary": "## Summary\n\n在 abelkhan 框架上补齐了可端到端运行的多进程全栈测试工程：真实拉起 **consul + redis + gate + logic(hub)** 四个进程，客户端经 wss 连 gate；**服务端 logic 与客户端逻辑都在仓库里**（服务端 `abelkhan/tests/FullStackTest`，客户端 `stride/`）。服务端部分沿途修掉一批「只有跑真进程才会暴露」的框架缺陷（gate 健康检查、consul 发现、WebSocket 生命周期、TCP 读循环重放、登录/重连竞态、顶号消息路由）；客户端部分把逻辑抽成引擎无关的 `Abelkhan.Stride.Client`，Stride 工程与无显示环境的 Headless 客户端共用，并用 Headless 对真服务端跑通端到端冒烟。\n\n关键决定：测试 logic 不接 Mongo（`GamePlayer.Save()` 写进程内快照）；登录身份来自 `ClientRequestService`/`ClientRequestReconnect` 的 argv（UTF-8 userId），gate accept 自动推的空 argv `EnterService` 请求被 logic 忽略，避免重复建实体；测试 redis 用 6380 避开本机其它实例；各进程 cwd 分开到 `logs/<name>`，避免 `core.Log` 的 `log.txt` 争用；客户端 `GamePlayer.OnCreate` 解析服务端 `ClientInfo`（BSON：UserId/Nickname/Level），把 `Player.UserId` 写回以支持断线自动重连。\n\n## Changes\n\n- 服务端测试工程 `abelkhan/tests/FullStackTest/`：`Logic/`（Exe，`Program`/`GameService`/`GamePlayer`）、`config/{gate,hub}.json`、`config/redis.conf`、`scripts/start-server.ps1`（构建→生成自签 pfx→起 4 进程→等 healthy/consul passing/hub 回连 gate 9100）、`scripts/stop-server.ps1`、`README.md`、`.gitignore`；`Logic` 加入 `abelkhan.sln`。\n- 客户端 `stride/`：新增引擎无关类库 `Abelkhan.Stride.Client`（`AbelkhanClientOptions`、`AbelkhanClientCli`、`GamePlayer`、`GameClientService`、`AbelkhanGameClient`，引用 `client` + `MongoDB.Bson 3.11.2`）；`Abelkhan.Stride.Game` 的 `AbelkhanClientSystem` 改用 `AbelkhanGameClient` 并删除搬走的 `SamplePlayer.cs`；`Abelkhan.Stride.Windows` 改用共享参数解析、默认指向 FullStackTest（wss 9102 / logic / u1）；新增 `Abelkhan.Stride.Headless`（无显示环境跑 login → 协议冒烟 → reconnect → 协议冒烟，失败退出码非 0）；`Abelkhan.Stride.slnx` 与 `stride/README.md` 同步更新。\n- hub 框架扩展：`MainClass` 暴露 `Clients/Gates/Entities/Redis`；`Service` 新增 `RegisterEntityHook`/`NotifyPlayerOnlineAsync`，`EchoQueryServiceEntity` 改为「登记实体 → 上线同步 → 下发 CreatePlayerEntity」，`RebindAsync` 用迁移缓冲保护在线同步窗口；`GateMsgMqHandle.OnReconnect` 带 argv 且 `MainClass.OnReconnect` 走 `SessionCoordinator.OnLoginAsync(..., userIdOverride)`；`OnDisconnect` 忽略过期 connId 的下线通知；`ConsulServiceWatcher` 改 2s 重查。\n- gate 修复：主循环补 `ServiceHealth.OnLoop()`；`HubGeneralMsgHandle` 在 CreatePlayerEntity/KickOffClient 时清掉同 userId 旧连接的 UserId。\n- core 修复：`WebSocketAcceptService` 的请求委托 `await i.T` 且 `HandleWebSocketAsync` 接住 `ReceiveAsync` 的断开异常（`Close` 帧直接 break）；`TcpAcceptService`/`TcpConnectService` 的 `PipeReader.AdvanceTo(buffer.End)`。\n- 文档：根 `README.md` 测试表加 `FullStackTest` 行与启停命令；`stride/README.md` 更新目录/登录约定/跑法/验证状态。\n- 后续（未做）：多 logic 节点 / 顶号 / 迁移的端到端脚本；让 Stride Windows 进程在真实桌面上验证（无显示沙箱受限）。\n\n## Testing\n\n- `dotnet build abelkhan/abelkhan.sln` → 0 错误；`dotnet build stride/Abelkhan.Stride.slnx` → 0 错误\n- 从零 `scripts\\start-server.ps1`（构建 gate+Logic、生成 `certs\\gate.pfx`、起 consul/redis 6380/gate/logic）→ exit 0；consul 中 gate/logic 均 passing，hub 日志 `[New Server Registered] ServiceName:gate`，9100 有 ESTABLISHED 连接\n- `dotnet run --project stride/Abelkhan.Stride.Headless` 对 FullStackTest 服务端 → `[headless] PASS`（exit 0）：login（ClientRequestService）拿到 `player-u1`、频道/任务/好友/背包/邮件 5 项协议 ok、世界频道发言并收到广播；reconnect（ClientRequestReconnect）接回同一实体后再 5 项 ok + 广播 ok\n- 服务端日志：gate 无 `fail: Kestrel` 未处理异常、logic 无 err 行\n- `dotnet run --project abelkhan/tests/ProtocolSmoke` → 通过 189 项，失败 0 项"
+  "summary": "## Summary\n\n在 abelkhan 框架上补齐了可端到端运行的多进程全栈测试工程：真实拉起 **consul + redis + gate + logic-1 + logic-2**（双 logic 节点）；客户端经 wss 连 gate；**服务端 logic 与客户端逻辑都在仓库里**（服务端 `abelkhan/tests/FullStackTest`，客户端 `stride/`）。服务端部分沿途修掉一批「只有跑真进程才会暴露」的框架缺陷（gate 健康检查、consul 发现、WebSocket 生命周期、TCP 读循环重放、登录/重连竞态、顶号消息路由）；客户端部分把逻辑抽成引擎无关的 `Abelkhan.Stride.Client`，Stride 工程与无显示环境的 Headless 客户端共用；最后由 `run-e2e.ps1` 一键跑通 **smoke / 同 hub 顶号 / 跨 hub 顶号 / 跨 hub 迁移** 四个端到端场景。\n\n关键决定：测试 logic 不接 Mongo，`GamePlayer.Save()` **同步**写 Redis（`fullstack:player:{userId}`，BSON→JSON，避免 Save 后立刻迁移新 hub 读不到档的竞态），`CreateEntity`/`LoadOfflinePlayerAsync` 从 Redis 读档；登录身份来自 `ClientRequestService`/`ClientRequestReconnect` 的 argv（UTF-8 userId），gate accept 自动推的空 argv `EnterService` 请求被 logic 忽略；两个 logic 节点靠服务名定向（gate `EnterService=logic`，hub-1 `ServiceName=logic` health 9201，hub-2 `ServiceName=logic2` health 9202，共享 Redis 6380 与 `fullstack:` 前缀）；测试后台协议 `proto/fullstack_test.proto`（who_am_i / set_level / migrate）只在测试 logic 注册，`migrate` 排到当前请求处理完后的 actor job 再 `Task.Run(MainClass.MigrateAsync)` 以免堵死迁移 fence；测试 redis 用 6380 避开本机其它实例；各进程 cwd 分开到 `logs/<name>`；客户端 `GamePlayer.OnCreate` 解析 `ClientInfo` BSON 并把 `UserId` 写回 `client.Player.UserId` 以支持自动重连。\n\n## Changes\n\n- 服务端测试工程 `abelkhan/tests/FullStackTest/`：`Logic/`（Exe，`Program`/`GameService`/`GamePlayer`）、`config/{gate,hub,hub2}.json`、`config/redis.conf`、`scripts/start-server.ps1`（构建→生成自签 pfx→起 consul/redis 6380/gate/logic-1/logic-2→等 9201+9202 health、consul 中 gate/logic/logic2 passing、9100 两条 ESTABLISHED）、`scripts/stop-server.ps1`、`scripts/run-e2e.ps1`（起服→headless `--scenario=all`→停服，退出码即结果）、`README.md`、`.gitignore`；`Logic` 加入 `abelkhan.sln`。\n- 测试协议：`proto/fullstack_test.proto`（`TestAdminWhoAmI/SetLevel/Migrate` 及 Result）→ `abelkhan/proto/FullstackTest.cs`（protoc 生成，`proto/codegen.{sh,bat}` 已加）；`abelkhan/consts/Consts.FullStackTest.cs` 方法名常量。\n- 客户端 `stride/`：引擎无关类库 `Abelkhan.Stride.Client`（`AbelkhanClientOptions`（含 `SecondServiceName`/`PrimaryHubId`/`SecondHubId`）、`AbelkhanClientCli`（`--service2/--hub1/--hub2` 及 `ABLEKHAN_*`）、`GamePlayer`、`GameClientService`、`AbelkhanGameClient`（`ConnectAsync(reconnect, service?)`、`AfterLoginAsync`、`ChatRoundTripAsync`、`WhoAmIAsync`/`SetLevelAsync`/`MigrateAsync`），引用 `client` + `MongoDB.Bson 3.11.2`）；`Abelkhan.Stride.Game` 的 `AbelkhanClientSystem` 改用 `AbelkhanGameClient` 并删 `SamplePlayer.cs`；`Abelkhan.Stride.Windows` 用共享参数解析、默认指向 FullStackTest；新增 `Abelkhan.Stride.Headless`（`--scenario=smoke|takeover-same|takeover-cross|migrate|all`，失败退出码非 0）；`Abelkhan.Stride.slnx` 与 `stride/README.md` 同步。\n- hub 框架扩展：`MainClass` 暴露 `Clients/Gates/Entities/Redis`；`Service` 新增 `RegisterEntityHook`/`NotifyPlayerOnlineAsync`，`EchoQueryServiceEntity` 改为「登记实体 → 上线同步 → 下发 CreatePlayerEntity」，`RebindAsync` 用迁移缓冲保护在线同步窗口；`GateMsgMqHandle.OnReconnect` 带 argv 且 `MainClass.OnReconnect` 走 `SessionCoordinator.OnLoginAsync(..., userIdOverride)`；`OnDisconnect` 忽略过期 connId 的下线通知；`ConsulServiceWatcher` 改 2s 重查。\n- gate 修复：主循环补 `ServiceHealth.OnLoop()`；`HubGeneralMsgHandle` 在 CreatePlayerEntity/KickOffClient 时清掉同 userId 旧连接的 UserId。\n- core 修复：`WebSocketAcceptService` 的请求委托 `await i.T` 且 `HandleWebSocketAsync` 接住 `ReceiveAsync` 的断开异常（`Close` 帧直接 break）；`TcpAcceptService`/`TcpConnectService` 的 `PipeReader.AdvanceTo(buffer.End)`。\n- 文档：根 `README.md` 测试表/命令、`FullStackTest/README.md`（双节点/一键 e2e/Redis 存档/测试后台协议）、`stride/README.md`（多节点选项、场景表、协议封装、验证记录）。\n- 未做 / 受限：Stride Windows 进程需真实桌面才能跑（无显示沙箱会卡在 DirectInput，所以同一套客户端逻辑提供了 Headless 入口验证）；正式游戏侧仍应把 `GamePlayer.Save/读档` 换成 Mongo 或真实持久化。\n\n## Testing\n\n- `dotnet build abelkhan/abelkhan.sln` → 0 错误；`dotnet build stride/Abelkhan.Stride.slnx` → 0 错误\n- `powershell -File abelkhan\\tests\\FullStackTest\\scripts\\run-e2e.ps1 -NoBuild` → `[headless] PASS`、`[e2e] PASS`，exit 0：\n  - smoke：login（ClientRequestService）拿到玩家实体 → 频道/任务/好友/背包/邮件 5 项协议 ok → 世界频道发言并收到广播 → ClientRequestReconnect 重连后再冒烟；\n  - takeover-same：两次登录都走 `logic` → c1 Kicked=true，c2 仍在 logic-1、复用同一实体、level=3 保留、广播 ok；\n  - takeover-cross：c1 走 `logic` 设 level=7 → c2 走 `logic2` → c1 被踢，c2 在 logic-2、entityId 一致、level=7（Redis 存档读档）、广播 ok；\n  - migrate：c1 走 `logic` 设 level=42 → migrate → 收到 gate re-point 的 `CreatePlayerEntity → OnRefresh` → who_am_i 显示 logic-2、entityId 不变、level=42、连接未被踢 → 广播 ok；logic-1 日志 `migrate user:u1-mig -> logic-2 ok:True code:ok`\n- 服务端日志：logic-1 / logic-2 / gate 无 `[err]`、gate.out.log 无 `fail: Kestrel`；停服后无残留测试进程\n- 此前验证：`start-server.ps1` 从零构建+生成 cert+起 4+1 进程 exit 0；`dotnet run --project abelkhan/tests/ProtocolSmoke` → 通过 189 项，失败 0 项"
 }

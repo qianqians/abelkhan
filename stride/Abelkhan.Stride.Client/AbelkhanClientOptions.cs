@@ -14,6 +14,15 @@ public sealed class AbelkhanClientOptions
     /// <summary>首次进服要发 ClientRequestService 的服务名（gate 的 EnterService）</summary>
     public string ServiceName { get; set; } = "logic";
 
+    /// <summary>多节点测试用：第二个 logic 节点的服务名（FullStackTest/config/hub2.json 的 ServiceName）</summary>
+    public string SecondServiceName { get; set; } = "logic2";
+
+    /// <summary>多节点测试用：第一个 logic 节点的 HubId（WhoAmI 断言用）</summary>
+    public string PrimaryHubId { get; set; } = "logic-1";
+
+    /// <summary>多节点测试用：第二个 logic 节点的 HubId（WhoAmI 断言 / 迁移目标）</summary>
+    public string SecondHubId { get; set; } = "logic-2";
+
     /// <summary>
     /// 登录账号。全栈测试的约定：登录参数 argv = UTF-8 的 userId；
     /// 重连时也用它（ClientRequestReconnect.user_id 与 argv）。

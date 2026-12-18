@@ -29,8 +29,10 @@ public static class Program
         var cfg = JsonConvert.DeserializeObject<HubConfig>(File.ReadAllText(args[0]));
         var serviceName = string.IsNullOrWhiteSpace(cfg.ServiceName) ? DefaultServiceName : cfg.ServiceName;
 
+        var hubId = string.IsNullOrWhiteSpace(cfg.HubId) ? "logic-1" : cfg.HubId;
+
         var main = new MainClass();
-        var service = new GameService(main);
+        var service = new GameService(main, hubId);
         main.RegisterService(serviceName, service);
         main.RunMain(args);
     }

@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+// 全栈测试工程（abelkhan/tests/FullStackTest + stride）专用的测试后台协议：
+// 只在测试 logic 的 GameService 里注册 handler，用于端到端验证当前实体所在节点、
+// 改写简单存档字段（验证迁移时存档跟着实体走）与触发跨 hub 迁移。
+
+message TestAdminWhoAmI {
+}
+
+message TestAdminWhoAmIResult {
+  string hub_id = 1;
+  string entity_id = 2;
+  string user_id = 3;
+  string nickname = 4;
+  int32 level = 5;
+}
+
+message TestAdminSetLevel {
+  int32 level = 1;
+}
+
+message TestAdminSetLevelResult {
+  int32 level = 1;
+}
+
+message TestAdminMigrate {
+  string target_hub_id = 1;
+}
+
+message TestAdminMigrateResult {
+  bool accepted = 1;
+  string target_hub_id = 2;
+}

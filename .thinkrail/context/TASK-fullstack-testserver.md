@@ -108,3 +108,26 @@ stride/Abelkhan.Stride.Headless/   # 无显示环境（CI/沙箱）跑同一套�
 
 - stride 侧客户端逻辑与端到端自动化断言，后续任务。
 - 多 logic 节点 / 顶号 / 迁移的端到端脚本。
+
+### 4. 多 logic 节点：顶号 / 迁移端到端测试
+
+- 两个 logic 进程：`logic-1`（`config/hub.json`，HubId=logic-1，ServiceName=`logic`，health 9201）与
+  `logic-2`（`config/hub2.json`，HubId=logic-2，ServiceName=`logic2`，health 9202）。
+  客户端用 `ClientRequestService(serviceName)` 里的服务名定向到具体节点（gate 的 `EnterService`
+  仍是 `logic`，accept 自动推的空 argv 请求只到 hub-1 并被忽略）。两节点共用同一 Redis（6380）。
+- 存档改存 Redis（`fullstack:player:{userId}`，BSON → JSON 字符串）：`GamePlayer.Save()` 同步写
+  （迁移在 `Save()` 之后立刻向新 hub 发请求，必须写完才返回），`CreateEntity` / `LoadOfflinePlayerAsync`
+  从 Redis 读档；这样跨 hub 登录/迁移读得到同一份存档。
+- 测试协议 `proto/fullstack_test.proto`（只在测试 logic 注册 handler）：
+  - `test_admin_who_am_i` → hub_id / entity_id / user_id / nickname / level
+  - `test_admin_set_level` → 改 level 并 `Save()`（验证迁移时存档跟着实体走）
+  - `test_admin_migrate{target_hub_id}` → 排到当前请求处理完后的 actor job 里再 `Task.Run`
+    调 `MainClass.MigrateAsync(userId, target)`（不能在当前 job 里 await，否则迁移内的 fence job 被堵死）；
+    客户端随后等 `GamePlayer.Refreshed`（gate re-point 时重发的 `CreatePlayerEntity`）并轮询 WhoAmI。
+- 客户端（`stride`）：`AbelkhanGameClient` 加 `WhoAmIAsync` / `SetLevelAsync` / `MigrateAsync`；
+  `Abelkhan.Stride.Headless --scenario=smoke|takeover-same|takeover-cross|migrate|all`：
+  - `takeover-same`：同一用户两次登录都在 hub-1 → 旧客户端收到 KickOff，新客户端同一实体可用；
+  - `takeover-cross`：hub-1 登录 → hub-2 登录 → 旧客户端被踢（`HubSessionReplaced`），新客户端读到 Redis 存档；
+  - `migrate`：hub-1 登录 → set_level → migrate 到 logic-2 → 等 Refreshed → WhoAmI 显示 logic-2 且 level 保持 → 发言广播正常。
+- `scripts/start-server.ps1` 起两个 logic 并等 9201/9202 健康、consul 中 `logic`/`logic2` passing、
+  9100 两条 ESTABLISHED；`scripts/run-e2e.ps1` 起服 → headless `--scenario=all` → 停服并回传退出码。

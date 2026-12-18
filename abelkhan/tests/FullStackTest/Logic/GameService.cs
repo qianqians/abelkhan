@@ -1,7 +1,7 @@
-using System.Collections.Concurrent;
 using System.Text;
 using chat;
 using core;
+using engine;
 using friend;
 using guild;
 using hub;
@@ -9,7 +9,6 @@ using hub.inventory;
 using leaderboard;
 using MongoDB.Bson;
 using quest;
-using engine;
 
 namespace FullStackTest.Logic;
 
@@ -17,30 +16,34 @@ namespace FullStackTest.Logic;
 /// 测试工程的 logic 服务（<c>hub.Service</c> 的具体实现）。
 ///
 /// 登录约定：登录参数 argv = UTF-8 的 userId 字符串。
-///   - 客户端发送 ClientRequestService("logic", argv) / ClientRequestReconnect(userId, argv) 触发登录；
+///   - 客户端发送 ClientRequestService(serviceName, argv) / ClientRequestReconnect(userId, argv) 触发登录；
 ///   - gate 在 WS accept 时自动推一条不带 argv 的 GateForwardClientRequestService，
 ///     这条空 argv 请求不创建实体（见 <see cref="EchoQueryServiceEntity"/>）。
 ///
 /// 框架在 <c>Service.EchoQueryServiceEntity</c> 里会自动注册背包/邮件/商城/排行榜/好友/聊天/帮会/任务协议，
-/// 这里只提供游戏侧的钩子（建档、展示信息、示例目录、发奖日志）。
+/// 这里只提供游戏侧的钩子（建档、读档、展示信息、示例目录、发奖日志）。
 /// </summary>
 public sealed class GameService : Service
 {
-    /// <summary>玩家存档快照（没有 Mongo；Save/LoadOfflinePlayerAsync 都走它）。</summary>
-    internal static readonly ConcurrentDictionary<string, BsonDocument> Snapshots = new();
+    /// <summary>玩家存档 key 前缀：存 Redis 字符串（BSON → JSON），多 logic 节点共用同一份。</summary>
+    private const string SnapshotKeyPrefix = "fullstack:player:";
+
+    internal static string SnapshotKey(string userId) => SnapshotKeyPrefix + userId;
 
     private readonly MainClass _main;
+    private readonly string _hubId;
 
-    public GameService(MainClass main) : base(main.Clients)
+    public GameService(MainClass main, string hubId) : base(main.Clients)
     {
         _main = main;
+        _hubId = hubId;
         ItemCatalog = BuildItemCatalog();
         BagCapacity = 100;
         QuestCatalog = BuildQuestCatalog();
         GuildTaskCatalog = BuildGuildTaskCatalog();
     }
 
-    // ---------------- 登录 / 建档 ----------------
+    // ---------------- 登录 / 建档 / 读档 ----------------
 
     /// <summary>登录参数（argv）= UTF-8 userId；空 argv 返回 null。</summary>
     protected override string? PeekUserId(byte[] info) => ParseUserId(info);
@@ -61,16 +64,17 @@ public sealed class GameService : Service
         var userId = ParseUserId(info)
             ?? throw new InvalidOperationException("login argv 缺少 userId（约定为 UTF-8 的 userId）");
 
-        var player = new GamePlayer("player-" + userId, GamePlayer.EntityTypeName, userId,
-            _main.Redis!, _main.Clients, _main.Gates);
+        var player = NewPlayer(userId);
 
-        // 读档：等价于正式游戏从 Mongo 载入玩家文档
-        if (Snapshots.TryGetValue(userId, out var doc))
+        // 读档：从 Redis 取存档（跨 hub 顶号 / 迁移后新 hub 登录都读同一份）
+        var doc = LoadSnapshot(_main.Redis!, userId);
+        if (doc != null)
         {
             RestoreFromSnapshot(player, doc);
         }
 
-        Log.Info($"logic: create player user:{userId} entity:{player.EntityId} gate:{gateName} conn:{cliConnId}");
+        Log.Info($"logic: create player user:{userId} entity:{player.EntityId} level:{player.Level} " +
+                 $"gate:{gateName} conn:{cliConnId} hub:{_hubId}");
         return player;
     }
 
@@ -90,18 +94,29 @@ public sealed class GameService : Service
         return await base.EchoQueryServiceEntity(gateName, cliConnId, info);
     }
 
-    /// <summary>迁移重建：从内存快照建一个无连接实体（与登录读档一致）。</summary>
-    protected override Task<Player?> LoadOfflinePlayerAsync(string userId)
+    /// <summary>迁移重建：从 Redis 存档建一个无连接实体（与登录读档一致）。</summary>
+    protected override async Task<Player?> LoadOfflinePlayerAsync(string userId)
     {
-        if (!Snapshots.TryGetValue(userId, out var doc))
+        var doc = await LoadSnapshotAsync(_main.Redis!, userId);
+        if (doc == null)
         {
-            return Task.FromResult<Player?>(null);
+            Log.Error($"logic: migrate load player user:{userId} no snapshot");
+            return null;
         }
 
+        var player = NewPlayer(userId);
+        RestoreFromSnapshot(player, doc);
+        Log.Info($"logic: load player for migrate user:{userId} entity:{player.EntityId} level:{player.Level} hub:{_hubId}");
+        return player;
+    }
+
+    /// <summary>建档：构造 GamePlayer 并挂上测试后台协议（whoami / set_level / migrate）</summary>
+    private GamePlayer NewPlayer(string userId)
+    {
         var player = new GamePlayer("player-" + userId, GamePlayer.EntityTypeName, userId,
             _main.Redis!, _main.Clients, _main.Gates);
-        RestoreFromSnapshot(player, doc);
-        return Task.FromResult<Player?>(player);
+        player.RegisterTestAdminRequests(_main, _hubId);
+        return player;
     }
 
     private static void RestoreFromSnapshot(GamePlayer player, BsonDocument doc)
@@ -114,6 +129,54 @@ public sealed class GameService : Service
         if (doc.TryGetValue("Level", out var level) && level.IsNumeric)
         {
             player.Level = level.ToInt32();
+        }
+    }
+
+    /// <summary>同步读档（CreateEntity 是同步签名；Redis 本地调用很快）</summary>
+    private static BsonDocument? LoadSnapshot(RedisHandle redis, string userId)
+    {
+        try
+        {
+            var raw = redis.GetStrData(SnapshotKey(userId)).GetAwaiter().GetResult();
+            return ParseSnapshot(raw.IsNull ? null : raw.ToString(), userId);
+        }
+        catch (Exception e)
+        {
+            Log.Error($"logic: load snapshot user:{userId} err:{e.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>异步读档（LoadOfflinePlayerAsync）</summary>
+    private static async Task<BsonDocument?> LoadSnapshotAsync(RedisHandle redis, string userId)
+    {
+        try
+        {
+            var raw = await redis.GetStrData(SnapshotKey(userId));
+            return ParseSnapshot(raw.IsNull ? null : raw.ToString(), userId);
+        }
+        catch (Exception e)
+        {
+            Log.Error($"logic: load snapshot user:{userId} err:{e.Message}");
+            return null;
+        }
+    }
+
+    private static BsonDocument? ParseSnapshot(string? json, string userId)
+    {
+        if (string.IsNullOrEmpty(json))
+        {
+            return null;
+        }
+
+        try
+        {
+            return BsonDocument.Parse(json);
+        }
+        catch (Exception e)
+        {
+            Log.Error($"logic: parse snapshot user:{userId} err:{e.Message}");
+            return null;
         }
     }
 
@@ -141,23 +204,18 @@ public sealed class GameService : Service
         IReadOnlyCollection<string> userIds) =>
         Task.FromResult(BuildDisplay(userIds, (_, name) => new GuildDisplay(name)));
 
+    /// <summary>展示信息直接拿 userId 当昵称（测试 logic 不改昵称）。</summary>
     private static IReadOnlyDictionary<string, T> BuildDisplay<T>(IReadOnlyCollection<string> userIds,
         Func<string, string, T> factory)
     {
         var result = new Dictionary<string, T>(userIds.Count);
         foreach (var userId in userIds)
         {
-            result[userId] = factory(userId, DisplayNameOf(userId));
+            result[userId] = factory(userId, userId);
         }
 
         return result;
     }
-
-    private static string DisplayNameOf(string userId) =>
-        Snapshots.TryGetValue(userId, out var doc) &&
-        doc.TryGetValue("Nickname", out var nickname) && nickname.IsString && nickname.AsString.Length > 0
-            ? nickname.AsString
-            : userId;
 
     protected override Task<Result<string, string>> UseBagItemAsync(Player player, IItem item, long count)
     {

@@ -2,7 +2,10 @@
 用法：powershell -ExecutionPolicy Bypass -File scripts\start-server.ps1 [-NoBuild]
 
 按顺序拉起多进程全栈测试的服务端：
-  consul(dev, 8500) → redis(6380) → gate(9100 内网 / 9102 wss / 9103 health) → logic(hub, 9201 health)
+  consul(dev, 8500) → redis(6380) → gate(9100 内网 / 9102 wss / 9103 health)
+  → logic-1(hub, service=logic, 9201 health) → logic-2(hub, service=logic2, 9202 health)
+
+两个 logic 节点共用 Redis；客户端用 ClientRequestService 的服务名（logic / logic2）定向到具体节点。
 
 每个进程的工作目录放在 logs\<name>：core.Log 固定把 log.txt 写到 cwd，所以分开目录，
 避免 gate 与 logic 抢同一个文件。gate 的 Pfx 路径按 cwd 写的是 ../../certs/gate.pfx。
@@ -55,7 +58,7 @@ if (-not (Test-Path $Pfx)) {
 }
 
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
-foreach ($d in @('consul', 'redis', 'gate', 'logic')) {
+foreach ($d in @('consul', 'redis', 'gate', 'logic-1', 'logic-2')) {
     New-Item -ItemType Directory -Force -Path (Join-Path $LogDir $d) | Out-Null
 }
 
@@ -129,45 +132,55 @@ if (-not (Wait-Url -Url 'http://127.0.0.1:9103/health' -TimeoutSeconds 30)) {
     throw 'gate 未就绪（看 logs\gate\out.log / logs\gate.err.log）'
 }
 
-# 4) logic（hub 逻辑进程）
-Start-Component -Name 'logic' -FilePath 'dotnet' `
+# 4) logic-1（hub 逻辑进程，HubId=logic-1，ServiceName=logic，health 9201）
+Start-Component -Name 'logic-1' -FilePath 'dotnet' `
     -Arguments @($LogicDll, (Join-Path $ConfigDir 'hub.json')) `
-    -WorkDir (Join-Path $LogDir 'logic')
+    -WorkDir (Join-Path $LogDir 'logic-1')
 if (-not (Wait-Url -Url 'http://127.0.0.1:9201/health' -TimeoutSeconds 30)) {
-    throw 'logic 未就绪（看 logs\logic\out.log / logs\logic.err.log）'
+    throw 'logic-1 未就绪（看 logs\logic-1\out.log / logs\logic-1.err.log）'
 }
 
-# hub 通过 consul 发现 gate 才会回连 gate 的内网口；等 consul 健康检查把两个服务标成 passing
-Write-Host '[wait] 等 consul 健康检查通过（gate / logic）'
+# 5) logic-2（第二个 hub 逻辑进程，HubId=logic-2，ServiceName=logic2，health 9202）
+Start-Component -Name 'logic-2' -FilePath 'dotnet' `
+    -Arguments @($LogicDll, (Join-Path $ConfigDir 'hub2.json')) `
+    -WorkDir (Join-Path $LogDir 'logic-2')
+if (-not (Wait-Url -Url 'http://127.0.0.1:9202/health' -TimeoutSeconds 30)) {
+    throw 'logic-2 未就绪（看 logs\logic-2\out.log / logs\logic-2.err.log）'
+}
+
+# hub 通过 consul 发现 gate 才会回连 gate 的内网口；等 consul 健康检查把三个服务标成 passing
+Write-Host '[wait] 等 consul 健康检查通过（gate / logic / logic2）'
 $deadline = (Get-Date).AddSeconds(40)
 $passing = $false
 while ((Get-Date) -lt $deadline) {
     try {
         $g = @((Invoke-WebRequest -Uri 'http://127.0.0.1:8500/v1/health/service/gate?passing' -UseBasicParsing -TimeoutSec 2).Content | ConvertFrom-Json)
-        $l = @((Invoke-WebRequest -Uri 'http://127.0.0.1:8500/v1/health/service/logic?passing' -UseBasicParsing -TimeoutSec 2).Content | ConvertFrom-Json)
-        if ($g.Count -gt 0 -and $l.Count -gt 0) { $passing = $true; break }
+        $l1 = @((Invoke-WebRequest -Uri 'http://127.0.0.1:8500/v1/health/service/logic?passing' -UseBasicParsing -TimeoutSec 2).Content | ConvertFrom-Json)
+        $l2 = @((Invoke-WebRequest -Uri 'http://127.0.0.1:8500/v1/health/service/logic2?passing' -UseBasicParsing -TimeoutSec 2).Content | ConvertFrom-Json)
+        if ($g.Count -gt 0 -and $l1.Count -gt 0 -and $l2.Count -gt 0) { $passing = $true; break }
     } catch { }
     Start-Sleep -Milliseconds 500
 }
 
 if (-not $passing) {
-    Write-Host '[warn] consul 健康检查 40s 内还没把 gate/logic 标成 passing，查看 logs\ 下的输出'
+    Write-Host '[warn] consul 健康检查 40s 内还没把 gate/logic/logic2 标成 passing，查看 logs\ 下的输出'
 }
 
-# 等 hub 回连上 gate 的内网口（9100 出现 ESTABLISHED）：没连上之前客户端登录会因
+# 等两个 hub 都回连上 gate 的内网口（9100 出现两条 ESTABLISHED）：没连上之前客户端登录会因
 # SendToGate gate-1 not found 把 CreatePlayerEntity 丢掉
-Write-Host '[wait] 等 logic 连上 gate 内网口 9100'
-$deadline = (Get-Date).AddSeconds(20)
+Write-Host '[wait] 等 logic-1 / logic-2 连上 gate 内网口 9100'
+$deadline = (Get-Date).AddSeconds(25)
 $connected = $false
 while ((Get-Date) -lt $deadline) {
-    if (& netstat -ano | Select-String -Pattern ':9100\s+127\.0\.0\.1:\d+\s+ESTABLISHED') {
+    $est = @(& netstat -ano | Select-String -Pattern ':9100\s+127\.0\.0\.1:\d+\s+ESTABLISHED')
+    if ($est.Count -ge 2) {
         $connected = $true
         break
     }
     Start-Sleep -Milliseconds 300
 }
 if (-not $connected) {
-    Write-Host '[warn] logic 还没连上 gate 内网口 9100（看 logs\logic\log.txt）'
+    Write-Host '[warn] logic-1 / logic-2 还没都连上 gate 内网口 9100（看 logs\logic-1\log.txt、logs\logic-2\log.txt）'
 }
 
 } catch {
@@ -181,6 +194,8 @@ Write-Host '服务端已启动:'
 Write-Host '  consul  http://127.0.0.1:8500'
 Write-Host '  redis   127.0.0.1:6380'
 Write-Host '  gate    wss://127.0.0.1:9102/  (内网 9100 / health 9103)'
-Write-Host '  logic   hub 逻辑进程 (health 9201)'
+Write-Host '  logic-1 hub 逻辑进程 service=logic  (health 9201)'
+Write-Host '  logic-2 hub 逻辑进程 service=logic2 (health 9202)'
 Write-Host '日志: logs\<name>\log.txt 与 logs\<name>.out.log / logs\<name>.err.log'
 Write-Host '停止: powershell -ExecutionPolicy Bypass -File scripts\stop-server.ps1'
+Write-Host '端到端测试: powershell -ExecutionPolicy Bypass -File scripts\run-e2e.ps1'

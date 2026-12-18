@@ -34,7 +34,7 @@ abelkhan是一个轻量级的游戏服务器框架，基于c#开发，使用mong
 | `abelkhan/tests/ChatSmoke` | 频道历史 / 冷却 / pub-sub |
 | `abelkhan/tests/GuildSmoke` | 帮会创建 / 审批 / 职位 / 转让 / 解散 / 任务 |
 | `abelkhan/tests/QuestSmoke` | 任务三条件 / 任务链 |
-| `abelkhan/tests/FullStackTest` | 真实多进程全栈工程：consul + redis + gate + logic(hub)，客户端（`stride/`）经 wss 接入；见其 README |
+| `abelkhan/tests/FullStackTest` | 真实多进程全栈工程：consul + redis + gate + 双 logic(hub)（同/跨 hub 顶号、跨 hub 迁移端到端），客户端（`stride/`）经 wss 接入；`scripts/run-e2e.ps1` 一键起服并跑 headless 全部场景 |
 
 ```bash
 dotnet run --project abelkhan/tests/ProtocolSmoke
@@ -44,6 +44,7 @@ dotnet run --project abelkhan/tests/FriendSmoke   # 其余同理
 真实多进程全栈测试工程（服务端 logic + gate + consul + redis，客户端在 `stride/`）：
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File abelkhan	ests\FullStackTest\scriptsun-e2e.ps1   # 起服 → headless --scenario=all → 停服
 powershell -ExecutionPolicy Bypass -File abelkhan	ests\FullStackTest\scripts\start-server.ps1
 powershell -ExecutionPolicy Bypass -File abelkhan	ests\FullStackTest\scripts\stop-server.ps1
 ```
